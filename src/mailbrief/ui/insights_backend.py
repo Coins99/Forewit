@@ -164,7 +164,13 @@ class InsightsBackend:
             return await MetricEntryService(session).configure(
                 definition.public_id,
                 definition.revision,
-                definition,
+                MetricDefinitionSpec(
+                    name=definition.name,
+                    unit=definition.unit,
+                    kind=definition.kind,
+                    scale=definition.scale,
+                    allow_negative=definition.allow_negative,
+                ),
                 archived=archived,
                 command_id=command,
             )

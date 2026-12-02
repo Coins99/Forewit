@@ -10,7 +10,7 @@ import pytest
 from pydantic import HttpUrl
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QFileDialog, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from pytestqt.qtbot import QtBot
 
 from mailbrief.domain.drafts import (
@@ -23,6 +23,7 @@ from mailbrief.domain.drafts import (
     DraftVersionOrigin,
 )
 from mailbrief.ui.draft_editor import CONFLICT, NOT_SAVED, DraftEditor, gmail_link
+from mailbrief.ui.theme import ThemeMode, apply_theme
 
 AT = datetime(2026, 9, 28, 14, 5, tzinfo=UTC)
 GMAIL = "https://mail.google.com/mail/u/?authuser=me#all/m1"
@@ -333,6 +334,42 @@ def test_versions_preview_and_restore_after_confirmation(editor: DraftEditor) ->
     assert editor._fields.isEnabled()
     assert editor.status.text() == ("Restored version 1. Your earlier text was saved as a version.")
     assert listed == [(), ()]  # The list is refreshed.
+
+
+@pytest.mark.parametrize("mode", [ThemeMode.LIGHT, ThemeMode.DARK])
+def test_history_and_restore_confirmation_are_revealed(
+    editor: DraftEditor, qtbot: QtBot, themed: None, mode: ThemeMode
+) -> None:
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    apply_theme(app, mode)
+    editor.resize(720, 640)
+    editor.show()
+    QApplication.processEvents()
+    editor.scroll_area.verticalScrollBar().setValue(0)
+    editor.show_versions(VERSIONS, TODAY)
+    qtbot.waitUntil(
+        lambda: (
+            editor.versions_list.visibleRegion()
+            .boundingRect()
+            .contains(editor.versions_list.rect())
+            and editor.restore_button.visibleRegion()
+            .boundingRect()
+            .contains(editor.restore_button.rect())
+        )
+    )
+
+    editor.restore_button.click()
+    qtbot.waitUntil(
+        lambda: (
+            editor.confirm_button.visibleRegion()
+            .boundingRect()
+            .contains(editor.confirm_button.rect())
+            and editor.keep_button.visibleRegion()
+            .boundingRect()
+            .contains(editor.keep_button.rect())
+        )
+    )
 
 
 def test_keep_my_text_cancels_a_restore_and_a_failure_unlocks(editor: DraftEditor) -> None:

@@ -4783,6 +4783,15 @@ class MainWindow(QMainWindow):
             log_failure(exc)
             editor.ai_failed(_AI_FAILED)
             return
+        if editor.reply_mode:
+            # The compact reply card cannot fit the context form or consent preview.
+            # Move the same editor, preserving unsaved text and its autosave queue.
+            take_widget(editor)
+            editor.set_embedded(None, window=self)
+            editor.resize(720, 640)
+            self.workspace.detail.reply_host.hide()
+            self.workspace.detail.reply_key = None
+            self.dialog_guard.show_dialog(editor)
         editor.offer_ai(parts)
 
     async def _prepare_drafting(self, options: DraftingOptions) -> None:
@@ -5081,6 +5090,7 @@ class MainWindow(QMainWindow):
             return False
         editor.saved(saved, edit)
         self._unsaved_drafts.discard(public_id)
+        await self._refresh_drafts()
         return True
 
     def _writable_draft(self) -> Draft | None:

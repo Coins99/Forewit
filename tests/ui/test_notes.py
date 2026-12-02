@@ -67,6 +67,28 @@ async def open_notes(window: MainWindow) -> None:
     await drain_writes(window)
 
 
+async def test_note_autosave_refreshes_list_title_without_reloading_editor(qtbot: QtBot) -> None:
+    window, backend = await notes_window(qtbot)
+    await open_notes(window)
+    editor = window.draft_editor
+    assert editor.draft is not None
+    identity = editor.draft.public_id
+    reads_before = calls(backend, "get_draft")
+    editor.title_edit.setText("Renamed while editing")
+    editor.body.setPlainText("Keep this text and selection")
+    editor.body.setFocus()
+    editor._autosave_now()
+    await drain_writes(window)
+
+    selected = window.drafts_panel.selected()
+    assert selected is not None and selected.public_id == identity
+    assert selected.display_title == "Renamed while editing"
+    assert "Renamed while editing" in window.drafts_panel.list.currentItem().text()
+    assert editor.body.toPlainText() == "Keep this text and selection"
+    assert backend.drafts[identity].title == "Renamed while editing"
+    assert calls(backend, "get_draft") == reads_before
+
+
 def calls(backend: FakeBackend, name: str) -> list[tuple[object, ...]]:
     return [call for call in backend.draft_calls if call[0] == name]
 
