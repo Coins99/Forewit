@@ -329,10 +329,12 @@ class DraftEditor(QDialog):
         versions.addWidget(_plain("Saved versions, newest first:"))
         self.versions_list = SafeList()
         self.versions_list.setAccessibleName("Saved versions")
+        self.versions_list.setMaximumHeight(160)
         versions.addWidget(self.versions_list)
         self.version_preview = QPlainTextEdit()
         self.version_preview.setReadOnly(True)
         self.version_preview.setAccessibleName("Selected version")
+        self.version_preview.setMaximumHeight(160)
         versions.addWidget(self.version_preview)
         self.restore_button = QPushButton("&Restore this version…")
         versions.addWidget(self.restore_button)
@@ -438,6 +440,7 @@ class DraftEditor(QDialog):
         self.title_label.setVisible(not self.embedded)
         self.body_label.setVisible(not self.embedded)
         self.more_button.setVisible(self.embedded)
+        self.ai_button.setVisible(not self.embedded)
         for button in (
             self.copy_text_button,
             self.copy_subject_button,
@@ -456,7 +459,6 @@ class DraftEditor(QDialog):
             self._place(self.checkpoint_button, 0, 2, Qt.AlignmentFlag.AlignRight)
             if not self.reply_mode:  # A reply puts it first, below.
                 self._place(self.more_button, 0, 1, Qt.AlignmentFlag.AlignRight)
-            self.ai_button.hide()
             for number in range(3):
                 self._buttons.setColumnStretch(number, 1 if number == 0 else 0)
             self._fields.setVisible(not self.reply_mode)
@@ -875,6 +877,7 @@ class DraftEditor(QDialog):
         self.versions_requested.emit()
 
     def show_versions(self, versions: tuple[DraftVersionInfo, ...], today: date) -> None:
+        opening = self.versions_panel.isHidden()
         self._versions = versions
         self.confirm_panel.hide()
         self.versions_list.blockSignals(True)
@@ -898,6 +901,16 @@ class DraftEditor(QDialog):
         if versions:
             self.versions_list.setCurrentRow(0)
         self.restore_button.setEnabled(bool(versions) and not self._conflict and not self._frozen)
+        if opening:
+            QTimer.singleShot(0, self._reveal_versions)
+
+    def _reveal_versions(self) -> None:
+        if self.isVisible() and not self.versions_panel.isHidden():
+            self.scroll_area.ensureWidgetVisible(self.versions_panel, 0, 12)
+
+    def _reveal_confirmation(self) -> None:
+        if self.isVisible() and not self.confirm_panel.isHidden():
+            self.scroll_area.ensureWidgetVisible(self.confirm_panel, 0, 12)
 
     def _selected_version(self) -> DraftVersionInfo | None:
         row = self.versions_list.currentRow()
@@ -924,6 +937,7 @@ class DraftEditor(QDialog):
         )
         self.confirm_button.setText(f"Restore version {info.number}")
         self.confirm_panel.show()
+        QTimer.singleShot(0, self._reveal_confirmation)
 
     def _confirm_restore(self) -> None:
         info = self._selected_version()
@@ -946,6 +960,7 @@ class DraftEditor(QDialog):
         self._dirty = False
         self.status.setText(f"Restored version {number}. Your earlier text was saved as a version.")
         self.versions_requested.emit()
+        QTimer.singleShot(0, self._reveal_body)
 
     def restore_failed(self, message: str) -> None:
         self._set_locked(False)
@@ -974,6 +989,16 @@ class DraftEditor(QDialog):
             return
         self.ai_panel.offer(parts, self.draft.kind)
         self.ai_panel.show()
+        QTimer.singleShot(0, self._reveal_ai)
+
+    def _reveal_ai(self) -> None:
+        """Reveal the current AI step after Qt has laid out the newly shown controls."""
+        if self.isVisible() and not self.ai_panel.isHidden():
+            self.scroll_area.ensureWidgetVisible(self.ai_panel, 0, 12)
+
+    def _reveal_body(self) -> None:
+        if self.isVisible():
+            self.scroll_area.ensureWidgetVisible(self.body, 0, 12)
 
     def _prepare_ai(self, options: DraftingOptions) -> None:
         if self.draft is None or self._conflict or self._frozen or self.current_edit() is None:
@@ -989,6 +1014,7 @@ class DraftEditor(QDialog):
 
     def show_ai_preview(self, preview: DraftingPreview, lines: tuple[str, ...]) -> None:
         self.ai_panel.show_preview(preview, lines)
+        QTimer.singleShot(0, self._reveal_ai)
         self.status.setText(
             "Review what will be sent to Groq, then send it or cancel. Nothing has been sent."
         )
@@ -1011,6 +1037,7 @@ class DraftEditor(QDialog):
         self._ai_busy = False
         self._set_locked(False)
         self.ai_panel.reset()
+        QTimer.singleShot(0, self._reveal_ai)
         if message and not self._conflict:
             self.status.setText(message)
 
@@ -1027,6 +1054,7 @@ class DraftEditor(QDialog):
         self.missing_line.setVisible(bool(missing))
         before = f"; your previous text is version v{previous}" if previous is not None else ""
         self._finish_ai(f"New version v{number} from Groq{before}.")
+        QTimer.singleShot(0, self._reveal_body)
         if not self.versions_panel.isHidden():
             self.versions_requested.emit()
 

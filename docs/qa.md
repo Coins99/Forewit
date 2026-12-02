@@ -496,10 +496,45 @@ activate the test window, and four cases of
 `test_day_preview_fits_content_and_recovers_after_resizing`, which fail the same way
 with `main`'s `migrations/env.py` put back. CI decides.
 
+## Reply AI and button audit (2026-12-02)
+
+The reported failure was **More > Write with AI** in a brief's inline reply: the
+fixed-height card clipped the context and approval controls. The fix moves the same
+editor into the existing full dialog, keeping its draft, writing and autosave queue.
+Expanding the card was considered; the dialog avoids coordinating two scroll areas
+and repeated brief layout changes. D-10 through D-13 record the four fixes.
+
+Regression tests cover light/dark and narrow/desktop reply entry, preview approval,
+generation, cancel, failures, history visibility, note-title refresh without reloading
+the editor, and metric archive/reactivate through real storage. The session's targeted
+suite passed 158 tests before rebasing onto current `main`. On the rebased branch,
+`scripts/qa.py full` passed Ruff, mypy for this platform/Windows/macOS, and the service
+coverage gate; 5,759 tests passed and nine were skipped.
+
+Native Windows checks used a disposable database, real local services and fake Gmail/
+AI boundaries. They exercised tasks, capture, projects, calendar, notes, Insights,
+mail, appearance and data-export controls. The reply walkthrough preserved typed text
+on cancellation, generated a new version, restored the original and reopened it with
+both versions retained. After rebasing, the AI dialog and complete history panel were
+rechecked natively. The local audit log has over 350 entries, including navigation and
+field focus; that is not a count of unique buttons or a complete button certification.
+
+Authentication is reserved for the owner, as requested. Live provider calls, final
+cleanup/restore, conflict-only controls, additional-page pagination and some
+record-dependent task/proposal controls remain outside the manual evidence. The new
+weekly-review/breakdown controls on current `main` were not part of the earlier audit.
+No owner acceptance is claimed. Synthetic databases, exports and the detailed action
+log remain untracked under `scratch/manual-button-audit/`.
+
 ## Findings
 
 One line each: `ID | slice | severity | what is wrong | state`. Severity is high (data
 loss, or private data exposed), medium (wrong behaviour) or low (cosmetic, or docs).
+
+- D-10 | D | medium | Inline reply Write with AI clips its context and approval controls inside the fixed-height reply card | fixed on `fix/reply-ai-editor`: move the same editor into the full dialog and reveal each step after layout; preserve writing, draft identity and preview/consent behavior
+- D-11 | D | medium | Metric Archive / reactivate passes saved-record fields into the strict editable specification and fails validation | fixed on `fix/reply-ai-editor`: construct `MetricDefinitionSpec` from editable fields; real-storage regression checks archive/reactivate and revisions
+- D-12 | D | medium | A note's saved title remains stale in its list until another action refreshes summaries | fixed on `fix/reply-ai-editor`: refresh summaries after autosave without reloading the editor; regression preserves selection, body and draft identity
+- D-13 | D | medium | Draft version history and restore confirmation appear below the viewport | fixed on `fix/reply-ai-editor`: reveal history/confirmation after layout, bound list/preview heights and reveal restored text; light/dark visibility regressions and native walkthrough
 
 - R-1 | R | low | `p4-insights.md` cites "eight owner scenarios in the implementation guide", which is not in the repository; the Insights steps come from its behaviour text | open, owner question 1
 - R-2 | R | low | `today.md` and `p2-focus.md` put Your day above the brief; `p2-workspace.md` says the full brief lives in Mail | open, owner question 3

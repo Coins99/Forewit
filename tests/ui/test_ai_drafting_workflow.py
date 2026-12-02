@@ -5,6 +5,9 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
 from pytestqt.qtbot import QtBot
 
 from mailbrief.domain.drafting import DraftContextPart, DraftingOutcome, DraftingStatus
@@ -14,6 +17,7 @@ from mailbrief.errors import ConfigurationError
 from mailbrief.ports.errors import AuthenticationRequiredError, ProviderError
 from mailbrief.services.drafting import DraftingContextError
 from mailbrief.ui.main_window import MainWindow
+from mailbrief.ui.theme import ThemeMode, apply_theme
 from tests.ui.test_workflow import FakeBackend
 from tests.ui.window_wait import drain_writes
 
@@ -55,6 +59,122 @@ async def preview(window: MainWindow) -> None:
 
 def ai_calls(backend: FakeBackend, name: str) -> list[tuple[object, ...]]:
     return [call for call in backend.ai_calls if call[0] == name]
+
+
+async def open_inline_reply(window: MainWindow) -> None:
+    await window.initialize()
+    window._show_page("mail_current")
+    window.show()
+    window.workspace.detail.reply_requested.emit("owner@example.com", "local-1")
+    assert window.task is not None
+    await window.task
+    assert window.draft_editor.reply_mode
+
+
+async def open_reply_ai(window: MainWindow) -> None:
+    editor = window.draft_editor
+    # The real entry point is More; the inline AI button itself is hidden.
+    editor._update_more()
+    action = next(action for action, button in editor._more_actions if button is editor.ai_button)
+    assert action.isEnabled()
+    action.trigger()
+    await drain_writes(window)
+
+
+def fully_visible(widget: QWidget) -> bool:
+    return not widget.rect().isEmpty() and widget.visibleRegion().boundingRect().contains(
+        widget.rect()
+    )
+
+
+@pytest.mark.parametrize("mode", [ThemeMode.LIGHT, ThemeMode.DARK])
+@pytest.mark.parametrize("width", [680, 1100])
+async def test_inline_reply_ai_opens_a_usable_editor_and_keeps_the_same_draft(
+    window: MainWindow,
+    backend: FakeBackend,
+    qtbot: QtBot,
+    qapp: QApplication,
+    themed: None,
+    mode: ThemeMode,
+    width: int,
+) -> None:
+    apply_theme(qapp, mode)
+    window.resize(width, 720)
+    backend.ai_parts = frozenset({DraftContextPart.SOURCE_EMAIL, DraftContextPart.CURRENT_TEXT})
+    await open_inline_reply(window)
+    editor = window.draft_editor
+    assert editor.draft is not None
+    original = editor.draft
+    editor.body.setPlainText("Accept the invitation.")
+
+    await open_reply_ai(window)
+
+    assert not editor.embedded and editor.isWindow()
+    assert not window.workspace.detail.reply_host.isVisible()
+    assert window.workspace.detail.reply_key is None
+    assert window.dialog_guard.isVisible()
+    assert editor.ai_button.isVisible()
+    assert editor.draft is not None and editor.draft.public_id == original.public_id
+    assert editor.draft.sources == original.sources
+    assert editor.body.toPlainText() == "Accept the invitation."
+    panel = editor.ai_panel
+    qtbot.waitUntil(lambda: fully_visible(panel.email_box) and fully_visible(panel.continue_button))
+    assert not ai_calls(backend, "prepare_drafting")
+    assert not ai_calls(backend, "generate_draft")
+
+    QTest.mouseClick(panel.continue_button, Qt.MouseButton.LeftButton)
+    await drain_writes(window)
+    qtbot.waitUntil(lambda: fully_visible(panel.agree_box) and fully_visible(panel.send_button))
+    assert not panel.send_button.isEnabled()
+    assert backend.drafts[original.public_id].body == "Accept the invitation."
+    assert not ai_calls(backend, "generate_draft")
+
+    QTest.mouseClick(panel.agree_box, Qt.MouseButton.LeftButton)
+    QTest.mouseClick(panel.send_button, Qt.MouseButton.LeftButton)
+    await drain_writes(window)
+    qtbot.waitUntil(lambda: fully_visible(editor.body))
+    assert editor.body.toPlainText() == "Generated text"
+    assert editor.draft.public_id == original.public_id
+
+    QTest.mouseClick(editor.close_button, Qt.MouseButton.LeftButton)
+    await drain_writes(window)
+    assert editor.isHidden() and not window.dialog_guard.isVisible()
+    window._edit_draft(backend.drafts[original.public_id])
+    assert editor.body.toPlainText() == "Generated text"
+    assert window.draft_editor.reply_mode and window.draft_editor.embedded
+
+
+async def test_inline_reply_ai_cancel_keeps_writing_and_can_be_reopened(
+    window: MainWindow, backend: FakeBackend, qtbot: QtBot
+) -> None:
+    await open_inline_reply(window)
+    editor = window.draft_editor
+    editor.body.setPlainText("My reply")
+    await open_reply_ai(window)
+    editor.ai_panel.continue_button.click()
+    await drain_writes(window)
+    editor.ai_panel.cancel_button.click()
+    await drain_writes(window)
+    assert editor.body.toPlainText() == "My reply" and not editor.ai_active()
+    assert not ai_calls(backend, "generate_draft")
+    editor.ai_button.click()  # Hide the reset form.
+    editor.ai_button.click()  # Open it again in the same dialog.
+    await drain_writes(window)
+    qtbot.waitUntil(lambda: fully_visible(editor.ai_panel.continue_button))
+
+
+async def test_inline_reply_parts_failure_keeps_the_card_and_writing(
+    window: MainWindow, backend: FakeBackend
+) -> None:
+    await open_inline_reply(window)
+    editor = window.draft_editor
+    editor.body.setPlainText("My reply")
+    backend.ai_fail = ConfigurationError("Set MAILBRIEF_GROQ_MODEL.")
+    await open_reply_ai(window)
+    assert editor.reply_mode and editor.embedded
+    assert not window.dialog_guard.isVisible()
+    assert editor.body.toPlainText() == "My reply"
+    assert "Groq model" in editor.status.text()
 
 
 async def test_the_button_needs_a_groq_key(window: MainWindow, backend: FakeBackend) -> None:

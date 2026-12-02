@@ -53,6 +53,37 @@ def choose(manager: MetricManager, identity: str) -> None:
     manager.metric_choice.blockSignals(False)
 
 
+async def test_metric_archive_button_round_trips_through_real_storage(
+    qtbot: QtBot, database: Database
+) -> None:
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    backend = InsightsBackend(database, google_on=False)
+    metric = await definition(backend, "QA archive", scale=2)
+    manager = MetricManager(backend, DATES.zone, (), parent)
+    await manager.reload(select=metric.public_id)
+    archive = manager.findChild(QPushButton, "insights-archive-metric")
+    assert archive is not None
+
+    archive.click()
+    await manager.drain()
+    stored = (await backend.definitions())[0]
+    assert stored.archived
+    assert stored.revision == metric.revision + 1
+    assert manager.metric_choice.currentText() == "QA archive (archived)"
+
+    archive.click()
+    await manager.drain()
+    reopened = (await backend.definitions())[0]
+    assert not reopened.archived
+    assert reopened.revision == stored.revision + 1
+    assert (reopened.name, reopened.unit, reopened.scale) == (
+        metric.name,
+        metric.unit,
+        metric.scale,
+    )
+
+
 async def test_finishing_a_read_cannot_unlock_an_inflight_save(qtbot: QtBot) -> None:
     parent = QWidget()
     qtbot.addWidget(parent)
