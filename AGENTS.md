@@ -12,7 +12,8 @@ archived material retain the original project name.
 
 This is the single source of truth for AI agents working in this repository. Read it
 first, then only the files your task needs. If another document disagrees with this
-file, this file wins. `docs/archive/` holds superseded plans and notes for reference only.
+file, this file wins. Start with [the engineering tour](docs/engineering.md) for feature
+entry points and focused tests. `docs/archive/` holds superseded plans and notes for reference only.
 
 ## Product and status
 
@@ -28,49 +29,21 @@ file, this file wins. `docs/archive/` holds superseded plans and notes for refer
   P1–P4 require the P0 data/recovery/owner-work foundations only. Local model quality,
   AI queues, native scheduling and cloud enrichment remain separate deferred work;
   their acceptance and the email trial do not block planner delivery.
-- Everything through P2 (email milestones M1–M9, planner P0–P2) is implemented and
-  merged, except the deferred experimental local-AI work (the dedicated local prompt,
-  its ADR and notices, progressive operation) and capacity planning against available
-  hours (Upcoming shows known commitments, not capacity). Apart from M1–M3, nearly all of
-  it awaits the owner's live or desktop
-  acceptance, and native macOS package checks remain open for the P2 increments. Never
-  claim a feature accepted from CI, agent-run or package checks alone. M9 is accepted
-  only after the owner completes real-record recovery and the 7–14-day release scenario.
-  `docs/project-status.md` and `docs/p0-p2-implementation.md` hold the current state and
-  evidence; read them, not old commit messages, for what is done.
-- P3's work blocks, availability and workload are merged (#105–#107), as are flat
-  buttons/date pickers (#108). Owner acceptance remains open. The scheduling add-ons
-  branch extends main with dated hours, independent buffers, locks, successful Google
-  knowledge and deterministic local suggestions with retry-safe apply/Undo. New migrations
-  0034–0036 preserve merged 0032/0033. See `docs/p3-scheduling-addons.md` and ADR 0031;
-  do not replace main's Day view, Busy/Free, gestures or daily workload. The divergent
-  unmerged candidate requires separate-copy conversion, never a normal schema upgrade.
-- P4 now includes the durable offline Insights page: exact metric logs/corrections,
-  task/workload/custom queries, saved revisioned dashboard layouts (migration 0038),
-  widget preview/editing, targets/comparisons, keyboard layout controls and stale-safe
-  record inspection. Ctrl/Cmd+1?8 keep their existing meanings; Insights is in the
-  sidebar and palette. Source/native verification and remaining acceptance gates are
-  recorded in `docs/p4-insights.md` and ADR 0032. Native macOS, assistive-technology,
-  real-display and owner acceptance remain open; do not claim P4 accepted.
-  An independent review and macOS UI check fixed fifteen defects (`docs/p4-ui-review.md`).
-  Keep what it settled: a refresh updates the cards in place (`MetricChartCard.set_display`),
-  never rebuilds them for the same layout; widget queries go through
-  `resolved_widget_query` (dashboard filters only where the metric takes them, forward
-  plans from today); Insights combo boxes come from `combo()` and its tables carry the
-  theme's `dataTable` property; a dialog's status line stays outside its scrolled fields.
-- P5 (review and optional assistance) is planned in `docs/p5-review-assistance.md`. P5-1, the
-  deterministic weekly review, is implemented (migration 0039 `weekly_reviews`, text-free;
-  `services/weekly_review.py` and `ui/weekly_review_view.py`, opened from Today's header and
-  the palette); owner acceptance is open. Its done count must stay the
-  `tasks.distinct_completed` metric over the same snapshot. P5-2, the optional AI breakdown of
-  one task (ADR 0033), is implemented, awaiting owner live acceptance: **Break down with AI…**
-  in a task's detail, its own consent scope, a preview every time, Apply and Undo of checklist
-  steps only, and a text-free history (migration 0040 `task_breakdowns`); also
-  `forewit-gmail-diagnostic breakdown TASK_ID --dry-run`. P5-3, the stretch, is implemented,
-  awaiting owner acceptance: **Schedule my focus** (Today and the Plan today dialog) and
-  **Suggest time for next week** (the weekly review) open ADR 0031's Suggest time with focus
-  tasks chosen (`focus_demands` in `ui/scheduling_view.py`). It is a prefill only: no AI, no
-  storage, no migration, and it changes neither focus nor task dates.
+- Read [project status](docs/project-status.md), [P0–P2 evidence](docs/p0-p2-implementation.md),
+  and the [owner run-sheet](docs/acceptance-runsheet.md) for implementation and acceptance.
+  CI, package checks and agent runs are engineering evidence. M9 acceptance requires the
+  owner's real-record recovery and 7–14-day release scenario.
+- Preserve the Calendar Day view, Busy/Free, gestures and daily workload when working on
+  [P3 scheduling add-ons](docs/p3-scheduling-addons.md). Keep merged migrations 0032/0033
+  intact. The divergent unmerged candidate needs a separate-copy conversion under ADR 0031.
+- Preserve the [Insights UI review fixes](docs/p4-ui-review.md): refresh cards in place with
+  `MetricChartCard.set_display` for the same layout, resolve queries through
+  `resolved_widget_query`, use `combo()` and the `dataTable` property, and keep a dialog's
+  status line outside its scrolled fields.
+- [P5 review and assistance](docs/p5-review-assistance.md) defines weekly review, task
+  breakdown and the focus scheduling entry points. The weekly review's done count is
+  `tasks.distinct_completed` over the same snapshot. The focus scheduling shortcuts only
+  prefill `focus_demands` in `ui/scheduling_view.py`.
 
 - Where each feature is specified (behavior, acceptance steps and limits):
 

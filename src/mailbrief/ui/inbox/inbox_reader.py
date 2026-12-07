@@ -29,7 +29,7 @@ from mailbrief.domain.messages import EmailContact, NormalizedMessage, display_n
 from mailbrief.ui.brief_list import NO_SUBJECT
 from mailbrief.ui.deadline_text import moment_text
 from mailbrief.ui.hairline import HairlineDivider, HairlineFrame
-from mailbrief.ui.inbox_list import WANTED
+from mailbrief.ui.inbox.inbox_list import WANTED
 from mailbrief.ui.labels import button_label, outline_button, plain_label, wrap_label
 from mailbrief.ui.theme import (
     HEADING_PX,

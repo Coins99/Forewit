@@ -294,8 +294,8 @@ from mailbrief.ui.glass.preferences import Motion, Transparency
 from mailbrief.ui.hairline import HairlineFrame
 from mailbrief.ui.history_view import NEEDS_CONNECTION, BriefHistoryPanel
 from mailbrief.ui.hours_editor import HoursEditor
-from mailbrief.ui.inbox_view import INBOX_PAGE_SIZE, InboxPanel
-from mailbrief.ui.inbox_view import INCOMPLETE as INBOX_INCOMPLETE
+from mailbrief.ui.inbox.inbox_view import INBOX_PAGE_SIZE, InboxPanel
+from mailbrief.ui.inbox.inbox_view import INCOMPLETE as INBOX_INCOMPLETE
 from mailbrief.ui.insights_backend import InsightsBackend
 from mailbrief.ui.insights_view import InsightsPage
 from mailbrief.ui.labels import button_label, outline_button, plain_label, wrap_label

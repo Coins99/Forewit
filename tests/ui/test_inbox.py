@@ -25,11 +25,12 @@ from mailbrief.errors import ConfigurationError
 from mailbrief.ports.errors import AuthenticationRequiredError
 from mailbrief.providers.gmail.client import MESSAGES_URL, GmailClient
 from mailbrief.providers.gmail.provider import GmailProvider
-from mailbrief.ui import inbox_reader, runtime
+from mailbrief.ui import runtime
 from mailbrief.ui.brief_list import ROW_ROLE
-from mailbrief.ui.inbox_list import Density, InboxRow
-from mailbrief.ui.inbox_reader import InboxReader
-from mailbrief.ui.inbox_view import (
+from mailbrief.ui.inbox import inbox_reader
+from mailbrief.ui.inbox.inbox_list import Density, InboxRow
+from mailbrief.ui.inbox.inbox_reader import InboxReader
+from mailbrief.ui.inbox.inbox_view import (
     INCOMPLETE,
     LIST_MIN,
     NO_MESSAGES,

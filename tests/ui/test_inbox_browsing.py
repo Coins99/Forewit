@@ -26,7 +26,7 @@ from mailbrief.providers.gmail.client import MESSAGES_URL, GmailClient
 from mailbrief.providers.gmail.provider import GmailProvider
 from mailbrief.storage.repositories import AccountRepository, MessageRepository
 from mailbrief.ui import runtime
-from mailbrief.ui.inbox_view import InboxPanel
+from mailbrief.ui.inbox.inbox_view import InboxPanel
 from mailbrief.ui.main_window import MainWindow
 from mailbrief.ui.runtime import DesktopRuntime
 from mailbrief.ui.theme import apply_theme
