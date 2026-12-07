@@ -6,14 +6,16 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Every service module is gated, so a new one can't slip under the bar.
-SERVICES = tuple(
-    sorted(
-        path.stem
-        for path in (ROOT / "src" / "mailbrief" / "services").glob("*.py")
-        if path.stem != "__init__"
+SERVICES_DIR = ROOT / "src" / "mailbrief" / "services"
+
+
+def service_paths(services_dir: Path = SERVICES_DIR) -> list[str]:
+    """Return coverage report paths for service modules, including nested packages."""
+    return sorted(
+        f"services/{path.relative_to(services_dir).as_posix()}"
+        for path in services_dir.rglob("*.py")
+        if path.name != "__init__.py"
     )
-)
 
 
 def combined_counts(module: ET.Element) -> tuple[int, int]:
@@ -32,14 +34,14 @@ def combined_counts(module: ET.Element) -> tuple[int, int]:
     return covered, total
 
 
-def check(report: Path) -> list[str]:
-    classes = tuple(ET.parse(report).iter("class"))
+def check(report: Path, *, services_dir: Path = SERVICES_DIR) -> list[str]:
+    classes = [
+        (item.attrib["filename"].replace("\\", "/"), item)
+        for item in ET.parse(report).iter("class")
+    ]
     failures = []
-    for name in SERVICES:
-        suffix = f"services/{name}.py"
-        matches = [
-            item for item in classes if item.attrib["filename"].replace("\\", "/").endswith(suffix)
-        ]
+    for suffix in service_paths(services_dir):
+        matches = [item for path, item in classes if path == suffix or path.endswith(f"/{suffix}")]
         if len(matches) != 1:
             failures.append(f"{suffix}: coverage missing or ambiguous")
             continue
