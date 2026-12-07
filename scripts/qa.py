@@ -108,6 +108,11 @@ def tests_for(files: Sequence[str], root: Path = ROOT) -> tuple[list[str], list[
         if "migrations/versions/" in name:
             tests.add(MIGRATION_TEST)
             continue
+        if path.parts[:4] == ("src", "mailbrief", "ui", "inbox"):
+            inbox_tests = sorted((tests_root / "ui").glob("test_inbox*.py"))
+            if inbox_tests:
+                tests.update(test.relative_to(root).as_posix() for test in inbox_tests)
+                continue
         if path.parts[:2] == ("src", "mailbrief") or path.parts[0] == "scripts":
             init = path.name == "__init__.py"
             mirrors = [] if init else sorted(tests_root.rglob(f"test_{path.stem}*.py"))

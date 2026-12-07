@@ -721,7 +721,7 @@ The brief list's chips keep their shorter forms (see Brief list).
   wrapper under the widget it was called on, and deleting that widget later invalidates
   the wrapper and all its children.
 
-## Inbox page (`ui/inbox_view.py`, `ui/inbox_list.py`, `ui/inbox_reader.py`)
+## Inbox page (`ui/inbox/inbox_view.py`, `ui/inbox/inbox_list.py`, `ui/inbox/inbox_reader.py`)
 
 The cached Inbox across all dates, metadata only. It starts as a list across the page, as
 Gmail shows mail; opening a message splits it as Outlook does; Close or Escape goes back.

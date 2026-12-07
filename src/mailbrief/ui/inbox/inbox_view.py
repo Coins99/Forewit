@@ -39,8 +39,8 @@ from mailbrief.domain.cached_mail import WANTED_WINDOW_DAYS, InboxPage
 from mailbrief.domain.common import utc_now
 from mailbrief.domain.messages import NormalizedMessage
 from mailbrief.ui.hairline import HairlineSplitter
-from mailbrief.ui.inbox_list import WANTED, Density, InboxListView, build_inbox_rows
-from mailbrief.ui.inbox_reader import UNWANT, WANT, WANTED_NOTE, InboxReader
+from mailbrief.ui.inbox.inbox_list import WANTED, Density, InboxListView, build_inbox_rows
+from mailbrief.ui.inbox.inbox_reader import UNWANT, WANT, WANTED_NOTE, InboxReader
 from mailbrief.ui.labels import ElidedLabel, outline_button, plain_label
 from mailbrief.ui.theme import (
     HEADING_PX,

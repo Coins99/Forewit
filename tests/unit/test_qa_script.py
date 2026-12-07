@@ -21,6 +21,22 @@ def test_mirror_found(tmp_path: Path) -> None:
     assert notes == []
 
 
+def test_inbox_package_selects_inbox_ui_tests(tmp_path: Path) -> None:
+    reader = "src/mailbrief/ui/inbox/inbox_reader.py"
+    package = "src/mailbrief/ui/inbox/__init__.py"
+    _tree(
+        tmp_path,
+        reader,
+        package,
+        "tests/ui/test_inbox.py",
+        "tests/ui/test_inbox_browsing.py",
+        "tests/ui/test_other.py",
+    )
+    tests, notes = qa.tests_for([reader, package], tmp_path)
+    assert tests == ["tests/ui/test_inbox.py", "tests/ui/test_inbox_browsing.py", qa.SOURCE_RULES]
+    assert notes == []
+
+
 def test_no_mirror_falls_back_to_package_folder(tmp_path: Path) -> None:
     _tree(tmp_path, "tests/unit/services/test_x.py")
     _tree(tmp_path, "src/mailbrief/services/nothing.py")
