@@ -49,6 +49,7 @@ uv run python scripts/qa.py area tests/integration/test_brief_replay.py tests/in
 uv run python -m pytest -q --no-cov --log-cli-level=INFO tests/integration/test_gmail_preflight.py
 uv run python -m scripts.forewit_eval.forewit_retrieval_eval --chars 80 --details
 uv run python -m scripts.forewit_eval.forewit_retrieval_eval --chars 160 --details
+uv run python -m scripts.forewit_eval.frozen_retrieval --details
 uv run python scripts/qa.py full
 ```
 
@@ -56,15 +57,67 @@ The replay drives the 18 stream fixtures in `scripts/forewit_eval/Forewit_Task_S
 It checks 17 current targets. The last case requires two-message evidence. The current
 assertion is safe abstention on a short reply, with the original positive label left intact
 for the next milestone. One test verifies the fixture version, operations and checksum.
-Two more simulate failures after saving, including a stale owner edit. Tests use isolated
+Each checkpoint also simulates an interrupted save and a stale owner edit. Tests use isolated
 databases and synthetic providers. They make no changes to a real inbox or task list.
+
+## Repeated instructions
+
+If “Cancel the invoice” and “Cancel INV-76” both unambiguously match the same task,
+Forewit offers one cancellation. One owner decision covers both references across
+reanalysis, cache reuse and reopening. A disagreement about the action, date or
+clock withholds that task for review. A separate clear instruction still gets its
+own decision. Run the following checks against the current branch.
+
+```shell
+uv run python scripts/qa.py area tests/integration/test_repeated_instructions.py tests/integration/test_reanalysis.py tests/unit/services/test_proposals.py
+```
+
+## A and B verification
+
+The original development branch integrated plural storage before the single-change
+replay harness. These are retrospective checks using current services. Separate
+commits pin the [A tests](https://github.com/Coins99/Forewit/commit/e37d5082e38f21a1c795746b266d4a53b43de7fe)
+and [B tests](https://github.com/Coins99/Forewit/commit/422b34d3ee40588dbcdb1a7236da535ad540f7f0).
+Both configurations run 16 streams with seven expected active proposals. They check
+that both the provider inputs to validation and the stored events stay within the
+one-change limit. The two-change case runs separately on the final configuration.
+
+| Check | A with early reuse off | B with early reuse on |
+| --- | --- | --- |
+| One unchanged message | One body read and one hash hit | No body read and one verified hit |
+| Permission revoked before dispatch | Zero requests | Zero requests |
+| Interrupted derivation | Recover locally or flag stale edits | Same |
+| Source database for backup and restore | 0042 without proofs or plural events | 0043 with proofs and without plural events |
+
+The migration checks start at populated 0040, upgrade to each checkpoint, inspect
+the backup, upgrade the original and restore a separate copy. Both copies retain
+the old records and valid foreign keys. Restore rotates the grant epoch, disables
+automatic sends and clears verification. The current head is 0048.
+
+The four-message Gmail test uses `compose_brief`, the Gmail adapter and mock HTTP.
+Both paths make five metadata requests cold and six with a tracked thread.
+With unchanged mail, A reads four bodies and four MIME parts. B reads neither.
+Both skip model calls. Changing one message on B reads one body and one part
+and sends just that message. The saved brief, task state and pending offers agree.
+
+```shell
+uv run python scripts/qa.py area tests/integration/test_brief_replay.py tests/integration/test_gmail_preflight.py tests/integration/test_thread_refresh.py tests/unit/services/test_brief_permission.py tests/unit/storage/test_migrations.py::test_pre_plural_backup_survives_upgrade_and_restore
+```
 
 ## Search diagnostics
 
 The 40 authored queries use a development set of 60 synthetic messages. The fixture named
 `holdout-10` has been inspected and belongs to development for this experiment.
-`retrieval.toml` fixes a future evaluation protocol with 100 search queries and 50 task
-sequences. The independent set has not been collected, labelled and sealed.
+The separate [frozen comparison](../scripts/forewit_eval/frozen/README.md)
+uses 104 new synthetic messages and 100 queries reviewed before scoring.
+Both preview lengths preserved every exact result. At 160 characters, SQL overlap
+found a relevant message in the first five for 68 of 85 answerable queries,
+versus 41 for exact search. It also returned partial results for 14 of 15
+unanswerable queries. Keep related search opt-in. The published set is now a
+regression fixture. The future private model evaluation in `retrieval.toml`
+requires fresh labels.
+
+The original development comparison follows.
 
 | Ranking | Hit at 5, 80 characters | Hit at 5, 160 characters | First, 160 characters |
 | --- | ---: | ---: | ---: |
@@ -101,6 +154,7 @@ cache lookup. Ordinary search continues to use the exact path. No embeddings, tr
 model, automated task edits, multi-message inference, external writes, or background mail
 history cursor are enabled by this milestone.
 
-Release evidence still needs native platform checks and opt-in real-provider validation.
+The pull request workflow checks native builds and offline startup on Windows and macOS.
+Opt-in real-provider validation and owner acceptance remain separate from this replay.
 A message already transmitted to a model cannot be recalled. Changing permission stops
 subsequent attempts and rejects unpublished responses.

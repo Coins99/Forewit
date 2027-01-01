@@ -526,6 +526,29 @@ weekly-review/breakdown controls on current `main` were not part of the earlier 
 No owner acceptance is claimed. Synthetic databases, exports and the detailed action
 log remain untracked under `scratch/manual-button-audit/`.
 
+## PR 137 · TWO completion checks (2027-01-01)
+
+The [TWO walkthrough and checkpoint runs](forewit-two.md) document the
+single-change replays with early reuse disabled and enabled, the pre-event
+backup and restore checks, and the final two-change flow. The A and B test
+commits are retrospective. The original development history does not contain
+separate pre-event builds for those two stages.
+
+On [the fixed candidate](https://github.com/Coins99/Forewit/commit/09077a0eac0a9e2f3ec9f8bb5d306b2fd8e64b64),
+the focused run of `test_repeated_instructions.py`, `test_supported_events.py`,
+`test_proposals.py` and `test_reanalysis.py` passed all 201 tests. The invoice
+example yields a single decision in both orders. The tests also exercise a
+conflict too long for the excerpt budget, reanalysis that omits one reference,
+an unrelated task, and Apply, Dismiss and Undo across sessions. Migration 0048
+retains alternate references as bounded fingerprints. Analysis version 11
+requires fresh validation before using older cached results for a proposal.
+
+The [frozen search comparison](../scripts/forewit_eval/frozen/README.md)
+preserved exact results across 100 new synthetic queries at two preview lengths.
+The retrieval and messaging tests use synthetic inputs. This evidence does not
+establish live extraction quality or constitute owner acceptance. Check the
+Windows and macOS jobs for the exact pull request head before release.
+
 ## PR 137 follow-up review (2027-01-01)
 
 Both original regression sets passed unchanged (23 and 21 cases). Additional
