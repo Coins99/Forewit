@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
+from mailbrief.domain.run_stats import record
 from mailbrief.ports.errors import ProviderContinuationError
 from mailbrief.providers.gmail.errors import permission_guidance, response_error
 from mailbrief.providers.google.requests import MAX_RESPONSE_BYTES as MAX_RESPONSE_BYTES
@@ -104,7 +105,10 @@ class GmailClient:
             httpx.QueryParams(
                 [
                     ("format", "metadata"),
-                    ("fields", "id,threadId,labelIds,internalDate,snippet,payload/headers"),
+                    (
+                        "fields",
+                        "id,threadId,historyId,labelIds,internalDate,snippet,payload/headers",
+                    ),
                     *(("metadataHeaders", name) for name in METADATA_HEADERS),
                 ]
             ),
@@ -121,7 +125,7 @@ class GmailClient:
                     ("format", "metadata"),
                     (
                         "fields",
-                        "id,messages(id,threadId,labelIds,internalDate,snippet,payload/headers)",
+                        "id,messages(id,threadId,historyId,labelIds,internalDate,snippet,payload/headers)",
                     ),
                     *(("metadataHeaders", name) for name in METADATA_HEADERS),
                 ]
@@ -134,8 +138,9 @@ class GmailClient:
         IDs."""
         return await self._get(
             MESSAGES_URL + "/" + message_id(identifier),
-            httpx.QueryParams([("format", "full"), ("fields", "id,labelIds,payload")]),
+            httpx.QueryParams([("format", "full"), ("fields", "id,historyId,labelIds,payload")]),
             missing_ok=True,
+            metric="full_reads",
         )
 
     async def part_data(self, identifier: str, attachment: str) -> dict[str, object] | None:
@@ -144,10 +149,16 @@ class GmailClient:
             f"{MESSAGES_URL}/{message_id(identifier)}/attachments/{attachment_id(attachment)}",
             httpx.QueryParams([("fields", "size,data")]),
             missing_ok=True,
+            metric="part_reads",
         )
 
     async def _get(
-        self, url: str, params: httpx.QueryParams, *, missing_ok: bool
+        self,
+        url: str,
+        params: httpx.QueryParams,
+        *,
+        missing_ok: bool,
+        metric: str = "metadata_reads",
     ) -> dict[str, object] | None:
         def special(
             status: int, current: httpx.QueryParams, attempt: int, _payload: object
@@ -173,4 +184,5 @@ class GmailClient:
             response_error=response_error,
             permission=permission_guidance,
             special=special,
+            on_attempt=lambda: record(metric),
         )

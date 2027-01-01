@@ -66,7 +66,7 @@ from mailbrief.domain.events import (
     EventEdit,
 )
 from mailbrief.domain.google_calendar import CalendarSyncResult
-from mailbrief.domain.messages import ProviderKind
+from mailbrief.domain.messages import AccountIdentity, ProviderKind
 from mailbrief.domain.preferences import AnalysisMode, OwnerPreferences, PreferencesEdit
 from mailbrief.domain.projects import AreaEdit, LifeArea, Project, ProjectEdit
 from mailbrief.domain.recurrence import RepeatEdit, RepeatRule
@@ -78,7 +78,7 @@ from mailbrief.domain.scheduling import (
     SchedulingProposal,
     SchedulingRequest,
 )
-from mailbrief.domain.search import SearchResults
+from mailbrief.domain.search import SearchHit, SearchKind, SearchResults
 from mailbrief.domain.today import DaySummary
 from mailbrief.domain.weekly_review import WeeklyReview, WeeklyReviewRecord
 from mailbrief.domain.work_blocks import BlockSaved, BlockTime, WorkBlock
@@ -141,7 +141,7 @@ from mailbrief.services.preferences import (
 from mailbrief.services.projects import ProjectService
 from mailbrief.services.proposals import ProposalService
 from mailbrief.services.scheduling import SchedulingService
-from mailbrief.services.search import SearchService
+from mailbrief.services.search import SearchService, search_account
 from mailbrief.services.sync import SyncService
 from mailbrief.services.today import TodayService
 from mailbrief.services.weekly_review import WeeklyReviewService
@@ -204,6 +204,7 @@ class DesktopRuntime:
         self._path = database_path
         self._database: Database | None = None
         self._calendar_allowed: bool | None = None  # From this start's Google sign-in.
+        self._search_identity: AccountIdentity | None = None
         self._legacy_checked = False
         self._inbox_browse: dict[tuple[str, str], InboxBrowse] = {}
         self._inbox_generation = 0
@@ -230,7 +231,7 @@ class DesktopRuntime:
                 await database.dispose()
                 raise
         async with self._database.session() as session:
-            return await DigestRepository(session).get_latest()
+            return await BriefHistory(session).resume(await DigestRepository(session).get_latest())
 
     async def connect(self, *, silent_only: bool) -> str:
         settings = (await self.get_preferences()).settings()
@@ -244,12 +245,14 @@ class DesktopRuntime:
         await self._forget_legacy_calendar_sign_in()
         self._inbox_generation += 1
         self._inbox_browse.clear()
+        self._search_identity = identity
         return identity.email_address
 
     async def _signed_out(self) -> None:
         """The one Google sign-in is gone, so its saved Google events go too: a schedule
         that can't be refreshed misleads (ADR 0018). A failure here is logged, never
         raised over the sign-in's own error."""
+        self._search_identity = None
         self._inbox_generation += 1
         self._inbox_browse.clear()
         self._calendar_allowed = None
@@ -685,11 +688,64 @@ class DesktopRuntime:
                 wanted_recently=await messages.count_wanted(account.id, since),
             )
 
-    async def search(self, text: str, account_email: str | None) -> SearchResults:
-        """The command palette's search: local records only, and mail only for
-        ``account_email``'s cached Gmail metadata."""
+    async def search(
+        self, text: str, account_email: str | None, *, related: bool = False
+    ) -> SearchResults:
+        """Only the current Gmail connection can supply the saved-mail scope."""
+        identity = self._search_identity
+        if (
+            identity is None
+            or identity.provider is not ProviderKind.GMAIL
+            or identity.email_address != account_email
+        ):
+            account_email = None
         async with self._storage().session() as session:
-            return await SearchService(session).search(text, account_email=account_email)
+            found = await SearchService(session).search(
+                text,
+                account_email=account_email,
+                related=related,
+                related_row_limit=10_000,
+                provider_account_id=identity.provider_account_id if identity else None,
+            )
+        return found if identity is self._search_identity else SearchResults()
+
+    async def current_search_hit(self, hit: SearchHit) -> bool:
+        """Check the current scoped row before following a palette link or opening a brief."""
+        identity = self._search_identity
+        if (
+            identity is None
+            or identity.provider is not ProviderKind.GMAIL
+            or identity.email_address != hit.account_email
+            or identity.provider_account_id != hit.provider_account_id
+        ):
+            return False
+        async with self._storage().session() as session:
+            account = await search_account(
+                session, identity.email_address, identity.provider_account_id
+            )
+            if account is None:
+                return False
+            if hit.kind is SearchKind.BRIEF and hit.day:
+                brief = await DigestRepository(session).get_by_account_and_date(account.id, hit.day)
+                return bool(
+                    identity is self._search_identity
+                    and brief
+                    and brief.generated_at_utc == hit.when
+                )
+            if hit.kind is SearchKind.MAIL and hit.message_id:
+                message = await MessageRepository(session).get_by_provider_message_id(
+                    account.id, hit.message_id
+                )
+                return bool(
+                    identity is self._search_identity
+                    and message
+                    and message.web_link == hit.web_link
+                    and message.received_at_utc == hit.when
+                    and message.is_in_inbox == hit.open
+                    and (message.subject or "(no subject)") == hit.title
+                    and (message.sender_name or message.sender_address) == hit.detail
+                )
+        return False
 
     async def inbox_position(self, account_email: str, provider_message_id: str) -> int | None:
         """Where a cached message is in the Inbox page's order, or None outside the Inbox."""

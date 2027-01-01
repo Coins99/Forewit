@@ -123,6 +123,10 @@ class NormalizedMessage(DomainModel):
     provider: ProviderKind
     provider_account_id: str = Field(min_length=1, max_length=255)
     provider_message_id: str = Field(min_length=1, max_length=512)
+    # Only a fresh provider observation may populate these. Cache rows use the defaults.
+    provider_revision: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+    labels_known: bool = False
+    label_fingerprint: str | None = Field(default=None, repr=False)
     internet_message_id: str | None = Field(default=None, max_length=998)
     conversation_id: str | None = Field(default=None, max_length=512)
     subject: str = Field(default="", max_length=998)
@@ -192,6 +196,8 @@ class MessagePage(DomainModel):
     messages: tuple[NormalizedMessage, ...]
     continuation: str | None = Field(default=None, min_length=1)
     failed_message_count: int = Field(default=0, ge=0)
+    discarded_ids: frozenset[str] = frozenset()
+    discarded_account_id: str | None = Field(default=None, repr=False)
 
 
 class RankedMessage(DomainModel):
@@ -200,6 +206,8 @@ class RankedMessage(DomainModel):
     message: NormalizedMessage
     score: int = Field(ge=-1_000, le=1_000)
     reasons: tuple[RankReason, ...] = ()
+    # Transient review annotation. Never changes the score, feedback or selection.
+    displaced: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:

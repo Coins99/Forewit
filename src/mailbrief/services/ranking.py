@@ -438,3 +438,41 @@ def review_shortlist(
     taken = include | exclude | {item.message.provider_message_id for item in kept}
     selected.extend(item for item in automatic if item.message.provider_message_id not in taken)
     return sorted(selected[:limit], key=_sort_key)
+
+
+def selection_with_overflow(
+    ranked: Sequence[RankedMessage],
+    *,
+    include_ids: tuple[str, ...],
+    exclude_ids: tuple[str, ...],
+    limit: int,
+    blocked: frozenset[str],
+    declined: frozenset[str],
+    carried: Sequence[str],
+) -> tuple[list[RankedMessage], frozenset[str]]:
+    """Return the original selection and qualifying arrivals displaced only by carry-over."""
+
+    def choose(saved: Sequence[str]) -> list[RankedMessage]:
+        return review_shortlist(
+            ranked,
+            include_ids=include_ids,
+            exclude_ids=exclude_ids,
+            limit=limit,
+            blocked=blocked,
+            declined=declined,
+            carried=saved,
+        )
+
+    selected = choose(carried)
+    if not carried or len(selected) < limit:
+        return selected, frozenset()
+    taken = (
+        set(carried) | set(include_ids) | {item.message.provider_message_id for item in selected}
+    )
+    # The minimum-size fallback includes low scores. They are never described as high-ranked.
+    overflow = frozenset(
+        item.message.provider_message_id
+        for item in choose(())
+        if item.score >= DEFAULT_THRESHOLD and item.message.provider_message_id not in taken
+    )
+    return selected, overflow

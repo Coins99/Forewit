@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.domain.projects import ProjectEdit
@@ -60,6 +61,12 @@ async def test_brief_terms_can_match_different_items_without_duplicate_hits(
     ]
     assert len(found) == 1 and found[0].day == date(2026, 11, 2)
     assert found[0].account_email == OWNER and len(found[0].detail) <= 240
+    assert found[0].detail == "Across multiple messages: Budget alpha"
+    beta = await service.search("BETA", account_email=OWNER)
+    assert [hit.detail for hit in beta.hits if hit.kind is SearchKind.BRIEF] == ["Renewal beta"]
+    assert not (
+        await service.search("alpha beta", account_email=OWNER, provider_account_id="wrong")
+    ).hits
     assert not (await service.search("alpha beta")).hits
     assert not (await service.search("alpha beta", account_email="other@example.com")).hits
     assert not [
@@ -67,3 +74,44 @@ async def test_brief_terms_can_match_different_items_without_duplicate_hits(
         for hit in (await service.search("Detached", account_email=OWNER)).hits
         if hit.kind is SearchKind.BRIEF
     ]
+
+
+async def test_matching_brief_excerpt_has_constant_query_count(session: AsyncSession) -> None:
+    await add_mail(session, OWNER, ("m1", "First", True), ("m2", "Second", True))
+    account = await AccountRepository(session).get_by_email(OWNER)
+    assert account is not None
+    items = []
+    for index, summary in enumerate(("One keyword", "Both keyword and clue"), 1):
+        message = await MessageRepository(session).get_by_provider_message_id(
+            account.id, f"m{index}"
+        )
+        assert message
+        analysis = await AnalysisRepository(session).upsert_analysis(
+            message.id, str(index), "fake", "fake", "1", "7", make_analysis(summary=summary)
+        )
+        items.append((message.id, analysis.id, index - 1, "highlights"))
+    for day in range(1, 11):
+        await DigestRepository(session).save_digest(
+            account.id, date(2026, 11, day), "UTC", "complete", items
+        )
+    await session.commit()
+    counts = []
+    statements: list[object] = []
+
+    def record(*args: object) -> None:
+        statements.append(args[2])
+
+    for limit in [1, 8]:
+        statements.clear()
+        connection = (await session.connection()).sync_connection
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            found = await SearchService(session).search(
+                "keyword clue", account_email=OWNER, limit=limit
+            )
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+        assert len(found.hits) == limit and found.more == {SearchKind.BRIEF}
+        assert all(hit.detail == "Both keyword and clue" for hit in found.hits)
+        counts.append(len(statements))
+    assert counts[0] == counts[1]

@@ -1,6 +1,6 @@
 """Assemble deterministic daily briefs from analyzed messages and save them with coverage."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -21,9 +21,12 @@ from mailbrief.domain.digests import (
     DigestStatus,
 )
 from mailbrief.domain.messages import RankedMessage
+from mailbrief.infra.tasks import OperationStopped
 from mailbrief.services.analysis import PlannedMessage
 from mailbrief.services.calendar import DayWindow
 from mailbrief.storage.actions import suggestion_views
+from mailbrief.storage.proposal_jobs import ProposalJobs
+from mailbrief.storage.proposals import ProposalBasis
 from mailbrief.storage.repositories import DigestRepository
 
 SECTION_ORDER = (
@@ -130,6 +133,7 @@ class DigestService:
                     subject=message.subject,
                     sender=message.sender,
                     summary=analysis.summary,
+                    clarify_target=analysis.review_reason == "ambiguous",
                     action_text=analysis.action_text,
                     deadline_text=analysis.deadline_text,
                     deadline_precision=analysis.deadline_precision,
@@ -165,6 +169,8 @@ class DigestService:
         window: DayWindow,
         messages: Sequence[PlannedMessage],
         coverage: DigestCoverage,
+        basis: ProposalBasis | None = None,
+        allowed: Callable[[], Awaitable[bool]] | None = None,
         outside_ids: frozenset[str] = frozenset(),
     ) -> DailyDigest | None:
         """Save and return the day's brief.
@@ -190,19 +196,23 @@ class DigestService:
             (entry.message_row_id, entry.analysis_row_id, position, _section(entry, outside_ids))
             for position, entry in enumerate(entries)
         ]
-        saved = await self._digests.save_digest(
-            account_id=account_id,
-            local_date=window.local_date,
-            timezone_name=window.timezone_name,
-            status=status,
-            items=items,
-            coverage=coverage,
-        )
-        await self._session.commit()
-        rows = await self._digests.get_digest_items(saved.id)
-        views = await suggestion_views(
-            self._session, [(item.message_id, item.analysis_id) for item, _, _ in rows]
-        )
-        return DigestRepository.to_domain(
-            saved, rows, account_identity=account_email, suggestions=views
-        )
+        try:
+            saved = await self._digests.save_digest(
+                account_id=account_id,
+                local_date=window.local_date,
+                timezone_name=window.timezone_name,
+                status=status,
+                items=items,
+                coverage=coverage,
+            )
+            if basis is not None and entries:
+                await ProposalJobs(self._session).enqueue(
+                    saved, basis, {entry.analysis_row_id: entry.analysis for entry in entries}
+                )
+            if allowed is not None and not await allowed():
+                raise OperationStopped
+            await self._session.commit()
+        except BaseException:
+            await self._session.rollback()
+            raise
+        return await self._digests.load_domain(saved, account_email)

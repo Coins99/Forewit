@@ -58,6 +58,7 @@ class SearchHit(DomainModel):
     waiting: bool = False  # An action someone else does.
     draft_kind: DraftKind | None = None
     account_email: str | None = Field(default=None, repr=False)
+    provider_account_id: str | None = Field(default=None, repr=False)
 
     @field_validator("when")
     @classmethod
@@ -72,6 +73,7 @@ class SearchResults(DomainModel):
 
     hits: tuple[SearchHit, ...] = ()
     more: frozenset[SearchKind] = frozenset()
+    related_available: bool = True
 
 
 def query_terms(text: str) -> tuple[str, ...]:

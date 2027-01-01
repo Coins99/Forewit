@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QWidget
 from pytestqt.qtbot import QtBot
 
 from mailbrief.domain.drafting import DraftContextPart, DraftingOutcome, DraftingStatus
@@ -129,11 +129,22 @@ async def test_inline_reply_ai_opens_a_usable_editor_and_keeps_the_same_draft(
     assert backend.drafts[original.public_id].body == "Accept the invitation."
     assert not ai_calls(backend, "generate_draft")
 
-    QTest.mouseClick(panel.agree_box, Qt.MouseButton.LeftButton)
+    # The layout stretches the checkbox beyond its label. On Cocoa the
+    # widget center can land in blank space outside the clickable region.
+    option = QStyleOptionButton()
+    panel.agree_box.initStyleOption(option)
+    indicator = panel.agree_box.style().subElementRect(
+        QStyle.SubElement.SE_CheckBoxIndicator, option, panel.agree_box
+    )
+    assert not indicator.isEmpty()
+    QTest.mouseClick(panel.agree_box, Qt.MouseButton.LeftButton, pos=indicator.center())
+    assert panel.agree_box.isChecked()
+    assert panel.send_button.isEnabled()
     QTest.mouseClick(panel.send_button, Qt.MouseButton.LeftButton)
     await drain_writes(window)
-    qtbot.waitUntil(lambda: fully_visible(editor.body))
+    assert len(ai_calls(backend, "generate_draft")) == 1
     assert editor.body.toPlainText() == "Generated text"
+    qtbot.waitUntil(lambda: fully_visible(editor.body))
     assert editor.draft.public_id == original.public_id
 
     QTest.mouseClick(editor.close_button, Qt.MouseButton.LeftButton)

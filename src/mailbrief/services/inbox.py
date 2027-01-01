@@ -39,7 +39,6 @@ class InboxService:
         messages = MessageRepository(self._session)
         await messages.upsert_messages(account_id, page.messages)
         # These IDs were directly observed as unavailable, not merely absent from a page.
-        for row in await messages.get_by_provider_ids(account_id, page.discarded_ids):
-            await self._session.delete(row)
+        await messages.confirm_discard(account_id, page.discarded_ids)
         await self._session.commit()
         return page

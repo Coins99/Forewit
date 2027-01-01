@@ -36,4 +36,4 @@ def part(
 
 
 def message(payload: dict[str, object], identifier: str = "m1") -> dict[str, object]:
-    return {"id": identifier, "payload": payload}
+    return {"id": identifier, "labelIds": ["UNREAD", "IMPORTANT", "INBOX"], "payload": payload}

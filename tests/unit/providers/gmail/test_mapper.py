@@ -153,3 +153,17 @@ def test_list_and_bulk_headers_mark_bulk_mail(header: tuple[str, str]) -> None:
 )
 def test_other_headers_are_not_bulk_mail(header: tuple[str, str]) -> None:
     assert not map_metadata(with_headers(header), ACCOUNT).is_bulk
+
+
+def test_revision_and_label_proof_are_optional_and_transient() -> None:
+    raw = metadata()
+    del raw["labelIds"]
+    raw["historyId"] = 123
+    unknown = map_metadata(raw, ACCOUNT)
+    assert unknown.provider_revision is None
+    assert not unknown.labels_known and unknown.label_fingerprint is None
+    raw.update(historyId="opaque-01", labelIds=[])
+    observed = map_metadata(raw, ACCOUNT)
+    assert observed.labels_known and observed.label_fingerprint
+    assert "opaque-01" not in repr(observed)
+    assert observed.provider_revision == "opaque-01"

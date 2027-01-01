@@ -1,5 +1,6 @@
 """Follow-up proposals: derived from analyses, applied, undone, dismissed and restored."""
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -21,11 +22,14 @@ from mailbrief.domain.actions import (
 from mailbrief.domain.analysis import (
     ActionOwnership,
     DeadlinePrecision,
+    FollowUpEvent,
     FollowUpKind,
+    FollowUpReview,
     MessageAnalysis,
     TargetReason,
 )
 from mailbrief.domain.briefs import AnalysisOutcome
+from mailbrief.domain.digests import DigestCoverage
 from mailbrief.domain.messages import (
     AccountIdentity,
     EmailContact,
@@ -33,16 +37,30 @@ from mailbrief.domain.messages import (
     ProviderKind,
     RankedMessage,
 )
+from mailbrief.domain.preferences import PreferencesEdit
 from mailbrief.domain.recurrence import RepeatEdit, RepeatFrequency, RepeatRule
+from mailbrief.infra.tasks import OperationStopped
 from mailbrief.services.actions import ActionConflictError, ActionService
 from mailbrief.services.analysis import PlannedMessage
+from mailbrief.services.calendar import DayWindow
+from mailbrief.services.digest import DigestService
+from mailbrief.services.preferences import PreferencesService
 from mailbrief.services.proposals import (
     MAX_PROPOSALS_PER_EMAIL,
     ProposalNotFoundError,
     ProposalService,
 )
 from mailbrief.storage.actions import ActionRepository
-from mailbrief.storage.repositories import AccountRepository, AnalysisRepository, MessageRepository
+from mailbrief.storage.database import Database
+from mailbrief.storage.proposal_jobs import StaleBasisError
+from mailbrief.storage.proposals import ProposalBasis
+from mailbrief.storage.repositories import (
+    AccountRepository,
+    AnalysisRepository,
+    ConsentRepository,
+    DigestRepository,
+    MessageRepository,
+)
 from mailbrief.storage.tables import (
     AccountTable,
     ActionProposalTable,
@@ -50,6 +68,7 @@ from mailbrief.storage.tables import (
     ActionTable,
     MessageTable,
 )
+from mailbrief.storage.thread_state import reconcile_support, set_coverage
 from tests.factories import Clock, make_analysis, make_message
 
 ZONE = "America/Toronto"
@@ -128,7 +147,7 @@ async def action(
     row = await ActionRepository(session).add_action(
         ActionTable(
             public_id=str(uuid.uuid4()),
-            title="Send the deck",
+            title=values.pop("title", "Send the deck"),
             ownership="waiting_for",
             waiting_since_utc=SOURCE_AT + timedelta(minutes=minutes),
             status=status,
@@ -155,7 +174,9 @@ async def action(
     return row.public_id
 
 
-def signal(kind: FollowUpKind, **deadline: Any) -> MessageAnalysis:
+def signal(
+    kind: FollowUpKind, *, objects: tuple[str, ...] = ("deck",), **deadline: Any
+) -> MessageAnalysis:
     """An analysis with a follow-up signal; a new deadline defaults to next Monday."""
     values: dict[str, Any] = {
         "deadline_text": None,
@@ -172,12 +193,18 @@ def signal(kind: FollowUpKind, **deadline: Any) -> MessageAnalysis:
             deadline_timezone=ZONE,
         )
     values.update(deadline)
+    events = tuple(
+        FollowUpEvent(kind=kind, object_text=object_text, evidence=MOVE, **values)
+        for object_text in objects
+        if values["deadline_precision"] != DeadlinePrecision.UNRESOLVED
+    )
     return make_analysis(
         category="information",
         action_required=False,
         action_text=None,
-        follow_up=kind,
-        follow_up_evidence=MOVE,
+        events=events,
+        follow_up=kind if len(events) <= 1 else FollowUpKind.NONE,
+        follow_up_evidence=MOVE if len(events) <= 1 else None,
         **values,
     )
 
@@ -291,7 +318,12 @@ async def test_only_live_open_actions_whose_thread_the_email_continues_get_propo
     await action(session, owner, [source, reply])  # The email already belongs to it.
 
     created = await service.derive(
-        owner, [planned(reply, signal(FollowUpKind.CANCELLED), row_id)], ZONE
+        owner,
+        [
+            planned(reply, signal(FollowUpKind.CANCELLED), row_id),
+            planned(email("later", at=REPLY_AT + timedelta(hours=1)), make_analysis()),
+        ],
+        ZONE,
     )
 
     assert created == 1
@@ -333,26 +365,34 @@ async def test_a_new_deadline_equal_to_the_action_s_proposes_nothing(
 
     assert await service.derive(owner, [planned(reply, same, row_id)], ZONE) == 0
     assert await count(session) == 0
-    if current is SOON:  # Other words are a change.
+    if current is SOON:  # Unresolved changes are review-only.
         moved = signal(FollowUpKind.NEW_DEADLINE, **{**proposed, "deadline_text": "later"})
-        assert await service.derive(owner, [planned(reply, moved, row_id)], ZONE) == 1
+        assert await service.derive(owner, [planned(reply, moved, row_id)], ZONE) == 0
 
 
-async def test_at_most_three_actions_most_urgent_first(
+async def test_three_grounded_targets_instead_of_urgency_fanout(
     session: AsyncSession, service: ProposalService
 ) -> None:
     owner = await account(session)
     source = email("source", at=SOURCE_AT)
     await cache(session, owner, source)
     undated = await action(session, owner, [source])
-    late = await action(session, owner, [source], target_date=date(2026, 10, 9))
-    soon = await action(session, owner, [source], target_date=date(2026, 10, 1))
-    later = await action(session, owner, [source], target_date=date(2026, 10, 20))
+    late = await action(session, owner, [source], title="Invoice", target_date=date(2026, 10, 9))
+    soon = await action(session, owner, [source], title="Budget", target_date=date(2026, 10, 1))
+    later = await action(session, owner, [source], title="Minutes", target_date=date(2026, 10, 20))
     reply = email("reply")
     row_id = await cache(session, owner, reply)
 
     created = await service.derive(
-        owner, [planned(reply, signal(FollowUpKind.DELIVERED), row_id)], ZONE
+        owner,
+        [
+            planned(
+                reply,
+                signal(FollowUpKind.DELIVERED, objects=("Invoice", "Budget", "Minutes")),
+                row_id,
+            )
+        ],
+        ZONE,
     )
 
     assert created == MAX_PROPOSALS_PER_EMAIL == 3
@@ -404,12 +444,20 @@ async def test_the_cap_is_exact_across_apply_dismiss_and_closing(
     await cache(session, owner, source)
     # Four open actions in one thread, most urgent first.
     first, second, third, fourth = [
-        await action(session, owner, [source], target_date=date(2026, 10, day))
+        await action(
+            session, owner, [source], title=f"Report A{day}", target_date=date(2026, 10, day)
+        )
         for day in (1, 2, 3, 4)
     ]
     reply = email("reply")
     row_id = await cache(session, owner, reply)
-    items = [planned(reply, signal(FollowUpKind.NEW_DEADLINE), row_id)]
+    items = [
+        planned(
+            reply,
+            signal(FollowUpKind.NEW_DEADLINE, objects=("Report A1", "Report A2", "Report A3")),
+            row_id,
+        )
+    ]
 
     assert await service.derive(owner, items, ZONE) == 3
     by_action = {proposal.action_public_id: proposal.id for proposal in await service.pending()}
@@ -418,6 +466,7 @@ async def test_the_cap_is_exact_across_apply_dismiss_and_closing(
     # A new deadline leaves the action open and makes the email one of its sources, so the
     # first action stops being a candidate; the fourth must not take its place.
     await service.apply(by_action[first], 1)
+    items = [planned(reply, signal(FollowUpKind.NEW_DEADLINE, objects=("Report A4",)), row_id)]
     assert await service.derive(owner, items, ZONE) == 0
     # Nor does dismissing one, or completing another, free a slot.
     await service.dismiss(by_action[second])
@@ -431,7 +480,10 @@ async def test_the_cap_is_exact_across_apply_dismiss_and_closing(
     other = email("other", at=REPLY_AT + timedelta(hours=1))
     other_id = await cache(session, owner, other)
     later = signal(
-        FollowUpKind.NEW_DEADLINE, deadline_text="the 12th", deadline_date=date(2026, 10, 12)
+        FollowUpKind.NEW_DEADLINE,
+        objects=("Report A1", "Report A2", "Report A4"),
+        deadline_text="the 12th",
+        deadline_date=date(2026, 10, 12),
     )
     assert await service.derive(owner, [planned(other, later, other_id)], ZONE) == 3
 
@@ -450,13 +502,24 @@ async def test_a_same_deadline_action_uses_no_slot(
     }
     await action(session, owner, [source], target_date=date(2026, 10, 1), **monday)
     others = [
-        await action(session, owner, [source], target_date=date(2026, 10, day)) for day in (2, 3, 4)
+        await action(
+            session, owner, [source], title=f"Report A{day}", target_date=date(2026, 10, day)
+        )
+        for day in (2, 3, 4)
     ]
     reply = email("reply")
     row_id = await cache(session, owner, reply)
 
     created = await service.derive(
-        owner, [planned(reply, signal(FollowUpKind.NEW_DEADLINE), row_id)], ZONE
+        owner,
+        [
+            planned(
+                reply,
+                signal(FollowUpKind.NEW_DEADLINE, objects=("Report A2", "Report A3", "Report A4")),
+                row_id,
+            )
+        ],
+        ZONE,
     )
 
     assert created == MAX_PROPOSALS_PER_EMAIL
@@ -481,14 +544,18 @@ async def test_a_newer_signal_replaces_a_pending_proposal_of_another_kind_only(
     owner, _, reply = await scene(session, service, FollowUpKind.CANCELLED)
 
     assert await service.derive(owner, [planned(reply, signal(FollowUpKind.DELIVERED))], ZONE) == 1
-    assert [(kind, state) for _, kind, state in await rows(session)] == [("delivered", "pending")]
+    assert [(kind, state) for _, kind, state in await rows(session)] == [
+        ("cancelled", "pending"),
+        ("delivered", "pending"),
+    ]
 
     await service.dismiss(await only(service))
-    assert await service.derive(owner, [planned(reply, signal(FollowUpKind.CANCELLED))], ZONE) == 1
+    assert await service.derive(owner, [planned(reply, signal(FollowUpKind.CANCELLED))], ZONE) == 0
+    assert await service.pending() == ()
     # The dismissed one is the owner's decision and stays.
     assert [(kind, state) for _, kind, state in await rows(session)] == [
-        ("delivered", "dismissed"),
         ("cancelled", "pending"),
+        ("delivered", "dismissed"),
     ]
 
 
@@ -642,10 +709,13 @@ async def test_applying_is_refused_for_a_stale_or_decided_proposal_or_a_closed_a
         await service.apply(proposal_id, 7)
     await ActionService(session).complete(public_id, 1)
     with pytest.raises(ActionConflictError, match="no longer open"):
+        await service.get(proposal_id)
+    with pytest.raises(ActionConflictError, match="no longer open"):
         await service.apply(proposal_id, 2)
     await ActionService(session).reopen(public_id, 2)
-    await service.dismiss(proposal_id)
-    with pytest.raises(ActionConflictError, match="already applied or dismissed"):
+    with pytest.raises(ActionConflictError, match="changed since"):
+        await service.dismiss(proposal_id)
+    with pytest.raises(ActionConflictError, match="changed since"):
         await service.apply(proposal_id, 3)
     with pytest.raises(ProposalNotFoundError):
         await service.apply(999, 3)
@@ -798,7 +868,7 @@ async def test_a_completing_proposal_moves_a_repeating_task_on(
 ) -> None:
     """Completed by a cancellation, a repeating task's next occurrence is made, and undoing
     the proposal withdraws it while it is untouched."""
-    _, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    owner, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
     actions = ActionService(session, clock=clock)
     before = await actions.get(public_id)
     edit = ActionEdit(
@@ -814,6 +884,13 @@ async def test_a_completing_proposal_moves_a_repeating_task_on(
     )
     daily = RepeatRule(frequency=RepeatFrequency.DAILY)
     repeating = await actions.save(public_id, before.revision, edit, None, RepeatEdit(rule=daily))
+    assert await service.pending() == ()  # The edit invalidated the original proposal.
+    reply = email("further", at=REPLY_AT + timedelta(hours=1))
+    row_id = await cache(session, owner, reply)
+    assert (
+        await service.derive(owner, [planned(reply, signal(FollowUpKind.CANCELLED), row_id)], ZONE)
+        == 1
+    )
     proposal_id = await only(service)
 
     applied = await service.apply(proposal_id, repeating.revision)
@@ -989,3 +1066,670 @@ async def test_applying_and_undoing_leave_the_owner_s_own_fields_alone(
 
     assert own(applied) == own(before) == own(undone)
     assert (before.person, before.priority) == ("Sam", ActionPriority.HIGH)
+
+
+WINDOW = DayWindow(
+    local_date=date(2026, 9, 30),
+    timezone_name=ZONE,
+    start_utc=datetime(2026, 9, 30, 4, tzinfo=UTC),
+    end_utc=datetime(2026, 10, 1, 4, tzinfo=UTC),
+)
+COVERAGE = DigestCoverage(
+    sync_complete=True,
+    shortlisted=1,
+    analyzed=1,
+    reused=0,
+    failed=0,
+    skipped=0,
+    input_tokens=1,
+    output_tokens=1,
+    ai_provider="fake",
+    ai_model="fake",
+)
+
+
+async def queued(
+    session: AsyncSession, service: ProposalService
+) -> tuple[AccountTable, str, PlannedMessage, ProposalBasis]:
+    owner = await account(session)
+    source = email("source", at=SOURCE_AT)
+    await cache(session, owner, source)
+    public_id = await action(session, owner, [source])
+    reply = email("later")
+    key = await cache(session, owner, reply)
+    await ConsentRepository(session).grant(owner.id, "fake", "1", NOW)
+    await session.commit()
+    basis = await service.capture(owner, [reply])
+    analysis = signal(FollowUpKind.CANCELLED)
+    saved = await AnalysisRepository(session).upsert_analysis(
+        key, "hash", "fake", "fake", "9", "9", analysis
+    )
+    item = planned(reply, analysis, key)
+    item.analysis_row_id = saved.id
+    await DigestService(session).save(
+        account_id=owner.id,
+        account_email=owner.email_address,
+        window=WINDOW,
+        messages=[item],
+        coverage=COVERAGE,
+        basis=basis,
+    )
+    return owner, public_id, item, basis
+
+
+async def test_job_replays_once_and_never_replays_an_overwritten_generation(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, original = await queued(session, service)
+    next_basis = await service.capture(owner, [item.ranked.message])
+    await DigestService(session).save(
+        account_id=owner.id,
+        account_email=owner.email_address,
+        window=WINDOW,
+        messages=[item],
+        coverage=COVERAGE,
+        basis=next_basis,
+    )
+    assert await service.retry(owner, generation=original.generation) == 0
+    assert await service.retry(owner, WINDOW.local_date, generation=next_basis.generation) == 1
+    assert await service.retry(owner) == 0
+    row = await DigestRepository(session).get_by_account_and_date(owner.id, WINDOW.local_date)
+    assert row is not None and row.derivation_state == "complete"
+    assert row.derivation_json == {"version": 1, "attempts": 1}
+    assert len(await service.pending()) == 1
+
+
+async def test_job_failure_rolls_back_and_is_recoverable_without_provider_calls(
+    session: AsyncSession, service: ProposalService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, _, _, basis = await queued(session, service)
+    owner_id = owner.id
+    original = service._derive
+
+    async def interrupted(*args: Any, **kwargs: Any) -> int:
+        await original(*args, **kwargs)
+        await session.flush()
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_derive", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await service.retry(owner, generation=basis.generation)
+    row = await DigestRepository(session).get_by_account_and_date(owner_id, WINDOW.local_date)
+    assert row is not None and row.derivation_state == "failed"
+    assert await count(session) == 0
+    await session.refresh(owner)
+    assert await ProposalService(session).retry(owner) == 1
+    assert row.derivation_json == {"version": 1, "attempts": 2}
+
+
+@pytest.mark.parametrize(
+    "change", ["output", "input", "legacy_job", "edit", "new_reply", "consent", "missing"]
+)
+async def test_job_rejects_stale_support(
+    session: AsyncSession, service: ProposalService, change: str
+) -> None:
+    owner, public_id, item, _ = await queued(session, service)
+    assert item.message_row_id is not None and item.analysis is not None
+    if change in {"output", "input"}:
+        await AnalysisRepository(session).upsert_analysis(
+            item.message_row_id,
+            "hash" if change == "output" else "changed",
+            "fake",
+            "fake",
+            "9",
+            "9",
+            item.analysis,
+        )
+    elif change == "legacy_job":
+        message = await session.get(MessageTable, item.message_row_id)
+        assert message is not None
+        message.proposal_generation = None
+        message.latest_analysis_id = None
+    elif change == "edit":
+        await ActionService(session).complete(public_id, 1)
+    elif change == "new_reply":
+        await cache(session, owner, email("unreviewed", at=NOW))
+    elif change == "missing":
+        await session.execute(delete(MessageTable).where(MessageTable.id == item.message_row_id))
+    else:
+        grants = ConsentRepository(session)
+        await grants.revoke_all(owner.id, "fake", NOW)
+        await grants.grant(owner.id, "fake", "1", NOW)
+    await session.commit()
+    with pytest.raises(StaleBasisError):
+        await service.retry(owner)
+    assert await count(session) == 0
+
+
+async def test_job_replays_only_the_last_digest_to_select_a_cached_reply(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, original = await queued(session, service)
+    later = await service.capture(owner, [item.ranked.message])
+    tomorrow = timedelta(days=1)
+    item.outcome = AnalysisOutcome.REUSED
+    await DigestService(session).save(
+        account_id=owner.id,
+        account_email=owner.email_address,
+        window=DayWindow(
+            local_date=WINDOW.local_date + tomorrow,
+            timezone_name=ZONE,
+            start_utc=WINDOW.start_utc + tomorrow,
+            end_utc=WINDOW.end_utc + tomorrow,
+        ),
+        messages=[item],
+        coverage=COVERAGE.model_copy(update={"analyzed": 0, "reused": 1}),
+        basis=later,
+    )
+    with pytest.raises(StaleBasisError):
+        await service.retry(owner, generation=original.generation)
+    await session.refresh(owner)
+    assert await service.retry(owner, generation=later.generation) == 1
+
+
+@pytest.mark.parametrize("competitor", ["analysis", "digest"])
+async def test_stale_publication_cannot_take_back_a_concurrent_selection(
+    session: AsyncSession, database: Database, service: ProposalService, competitor: str
+) -> None:
+    owner, _, item, original = await queued(session, service)
+    assert item.message_row_id is not None and item.analysis is not None
+    owner_id = owner.id
+    stale = await service.capture(owner, [item.ranked.message])
+    async with database.session() as other:
+        if competitor == "analysis":
+            await AnalysisRepository(other).upsert_analysis(
+                item.message_row_id, "changed", "fake", "fake", "9", "9", item.analysis
+            )
+            await other.commit()
+            expected = original.generation
+        else:
+            latest = await ProposalService(other).capture(owner, [item.ranked.message])
+            await DigestService(other).save(
+                account_id=owner_id,
+                account_email=owner.email_address,
+                window=WINDOW,
+                messages=[item],
+                coverage=COVERAGE,
+                basis=latest,
+            )
+            expected = latest.generation
+    with pytest.raises(OperationStopped):
+        await DigestService(session).save(
+            account_id=owner_id,
+            account_email=owner.email_address,
+            window=WINDOW,
+            messages=[item],
+            coverage=COVERAGE,
+            basis=stale,
+        )
+    digest = await DigestRepository(session).get_by_account_and_date(owner_id, WINDOW.local_date)
+    assert digest is not None and digest.generation == expected
+    await session.refresh(owner)
+    if competitor == "analysis":
+        with pytest.raises(StaleBasisError):
+            await service.retry(owner)
+    else:
+        assert await service.retry(owner) == 1
+
+
+async def test_skipped_thread_does_not_block_included_reply(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, _ = await queued(session, service)
+    await set_coverage(session, owner.id, ["other"], complete=False)
+    await session.commit()
+    basis = await service.capture(owner, [item.ranked.message, email("skipped", thread="other")])
+    assert not basis.threads["other"].complete
+    await DigestService(session).save(
+        account_id=owner.id,
+        account_email=owner.email_address,
+        window=WINDOW,
+        messages=[item],
+        coverage=COVERAGE,
+        basis=basis,
+    )
+    assert await service.retry(owner) == 1
+
+
+async def test_cancelled_save_preserves_last_good_generation(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, basis = await queued(session, service)
+    owner_id = owner.id
+    newer = await service.capture(owner, [item.ranked.message])
+
+    async def stopped() -> bool:
+        return False
+
+    with pytest.raises(OperationStopped):
+        await DigestService(session).save(
+            account_id=owner.id,
+            account_email=owner.email_address,
+            window=WINDOW,
+            messages=[item],
+            coverage=COVERAGE,
+            basis=newer,
+            allowed=stopped,
+        )
+    row = await DigestRepository(session).get_by_account_and_date(owner_id, WINDOW.local_date)
+    assert row is not None and row.generation == basis.generation
+
+
+async def test_later_reply_holds_pending_until_verified_neutral_and_duplicate_is_noop(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    proposal_id = await only(service)
+    later = email("newer", at=NOW)
+    row_id = await cache(session, owner, later)
+    assert not await service.pending()
+    assert not (await ActionService(session).get(public_id)).proposals
+    assert not await service.pending_for_messages(owner.email_address, ["reply"])
+    with pytest.raises(ActionConflictError):
+        await service.apply(proposal_id, 1)
+    await session.refresh(owner)
+    await service.derive(owner, [planned(later, make_analysis(), row_id)], ZONE)
+    assert await only(service) == proposal_id
+    await cache(session, owner, later)
+    assert await only(service) == proposal_id
+
+
+@pytest.mark.parametrize("change", ["discard", "coverage", "retracted", "correction", "tie"])
+async def test_stale_sources_are_unavailable_in_every_view(
+    session: AsyncSession, service: ProposalService, change: str
+) -> None:
+    owner, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    proposal_id = await only(service)
+    if change == "discard":
+        await MessageRepository(session).confirm_discard(owner.id, ["reply"])
+        await session.commit()
+    elif change == "coverage":
+        await set_coverage(session, owner.id, ["deck"], complete=False)
+        await session.commit()
+    else:
+        later = email("further", at=REPLY_AT if change == "tie" else NOW)
+        key = await cache(session, owner, later)
+        analysis = (
+            make_analysis(review_reason=FollowUpReview.RETRACTED)
+            if change == "retracted"
+            else signal(FollowUpKind.NEW_DEADLINE)
+        )
+        await service.derive(owner, [planned(later, analysis, key)], ZONE)
+    visible = await service.pending()
+    assert len(visible) == int(change == "correction")
+    assert all(p.id != proposal_id for p in visible)
+    assert not await service.pending_for_messages(owner.email_address, ["reply"])
+    assert all(p.id != proposal_id for p in (await ActionService(session).get(public_id)).proposals)
+    with pytest.raises(ActionConflictError):
+        await service.apply(proposal_id, 1)
+
+
+async def test_plural_events_retain_independent_decisions(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner = await account(session)
+    source = email("source", at=SOURCE_AT)
+    await cache(session, owner, source)
+    slides, budget, report, invoice = [
+        await action(session, owner, [source], title=title)
+        for title in ("Prepare slides", "Prepare budget", "Prepare report", "Prepare invoice")
+    ]
+    reply = email("two")
+    key = await cache(session, owner, reply)
+    cancel = FollowUpEvent(
+        kind=FollowUpKind.CANCELLED, object_text="slides", evidence="Cancel the slides"
+    )
+    move = FollowUpEvent(
+        kind=FollowUpKind.NEW_DEADLINE,
+        object_text="budget",
+        evidence="due January 11, 2027",
+        deadline_text="January 11, 2027",
+        deadline_precision=DeadlinePrecision.DATE,
+        deadline_date=date(2027, 1, 11),
+        deadline_timezone=ZONE,
+    )
+    both = make_analysis(events=(cancel, move), evidence="only")
+    stored = await AnalysisRepository(session).upsert_analysis(
+        key, "hash", "fake", "fake", "9", "9", both
+    )
+    await session.commit()
+    item = planned(reply, AnalysisRepository.to_domain(stored, "two"), key)
+    item.analysis_row_id = stored.id
+    assert await service.derive(owner, [item], ZONE) == 2
+    proposals = {p.action_public_id: p for p in await service.pending()}
+    assert set(proposals) == {slides, budget}
+    applied = await service.apply(proposals[budget].id, 1)
+    assert applied.deadline_date == date(2027, 1, 11)
+    await service.dismiss(proposals[slides].id)
+    await service.undo_apply(proposals[budget].id, applied.revision)
+    assert await only(service) == proposals[budget].id
+    assert await service.derive(owner, [item], ZONE) == 0
+    for public_id in (report, invoice, slides):
+        assert (await ActionService(session).get(public_id)).revision == 1
+
+
+async def test_two_sessions_racing_to_apply_or_decline_reach_one_decision(
+    database: Database, session: AsyncSession, service: ProposalService
+) -> None:
+    _, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    key = await only(service)
+    first = await session.get(ActionProposalTable, key)
+    assert first is not None
+    async with database.session() as other:
+        second = await other.get(ActionProposalTable, key)
+        assert second is not None
+        results = await asyncio.gather(
+            service.apply(key, 1), ProposalService(other).dismiss(key), return_exceptions=True
+        )
+    assert sum(isinstance(item, ActionConflictError) for item in results) == 1
+    decision = await service.get(key)
+    actual = await ActionService(session).get(public_id)
+    assert (decision.state, actual.revision) in {
+        (ProposalState.APPLIED, 2),
+        (ProposalState.DISMISSED, 1),
+    }
+
+
+async def test_replaced_output_stays_invalid_after_cache_eviction(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, _ = await queued(session, service)
+    assert item.message_row_id is not None and item.analysis is not None
+    assert await service.retry(owner) == 1
+    proposal_id = await only(service)
+    await AnalysisRepository(session).upsert_analysis(
+        item.message_row_id, "hash", "fake", "fake", "9", "9", item.analysis
+    )
+    await session.commit()
+    assert not await service.pending()
+    await session.execute(delete(MessageTable).where(MessageTable.id == item.message_row_id))
+    await session.commit()
+    assert not await service.pending()
+    with pytest.raises(ActionConflictError):
+        await service.apply(proposal_id, 1)
+
+
+async def test_an_older_reply_processed_last_cannot_replace_a_newer_instruction(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    newer = await only(service)
+    early = email("early", at=REPLY_AT - timedelta(hours=1))
+    key = await cache(session, owner, early)
+    await service.derive(owner, [planned(early, signal(FollowUpKind.NEW_DEADLINE), key)], ZONE)
+    assert await only(service) == newer
+
+
+@pytest.mark.parametrize("confirmation_first", [False, True])
+@pytest.mark.parametrize("tie", [False, True])
+async def test_confirmation_without_a_proposal_still_overrides_earlier_changes(
+    database: Database,
+    session: AsyncSession,
+    service: ProposalService,
+    confirmation_first: bool,
+    tie: bool,
+) -> None:
+    owner = await account(session)
+    source = email("source", at=SOURCE_AT)
+    await cache(session, owner, source)
+    deck = await action(session, owner, [source], **FRIDAY)
+    budget = await action(session, owner, [source], title="Submit the budget", **FRIDAY)
+    confirmation = email("confirmed", at=REPLY_AT if tie else NOW)
+    friday = signal(
+        FollowUpKind.NEW_DEADLINE, deadline_date=FRIDAY["deadline_date"], deadline_text="Friday"
+    )
+    original = email("original")
+    monday = signal(FollowUpKind.NEW_DEADLINE, objects=("deck", "budget"))
+    changes = [(original, monday), (confirmation, friday)]
+    stale_id = None
+    for message, analysis in reversed(changes) if confirmation_first else changes:
+        key = await cache(session, owner, message)
+        item = planned(message, analysis, key)
+        await service.derive(owner, [item], ZONE)
+        if message is confirmation:
+            assert await service.derive(owner, [item], ZONE) == 0
+            # An ordinary eviction cannot turn the earlier instruction back on.
+            await session.execute(delete(MessageTable).where(MessageTable.id == key))
+            await session.commit()
+        elif not confirmation_first:
+            stale_id = next(p.id for p in await service.pending() if p.action_public_id == deck)
+
+    async with database.session() as reopened:
+        fresh = ProposalService(reopened)
+        assert [p.action_public_id for p in await fresh.pending()] == [budget]
+        if stale_id is not None:
+            with pytest.raises(ActionConflictError):
+                await fresh.apply(stale_id, 1)
+        # The next genuinely newer instruction for the deck remains eligible.
+        next_reply = email("next", at=NOW + timedelta(hours=1))
+        row_id = await cache(reopened, owner, next_reply)
+        later = planned(next_reply, signal(FollowUpKind.NEW_DEADLINE), row_id)
+        assert await fresh.derive(owner, [later], ZONE) == 1
+        assert {p.action_public_id for p in await fresh.pending()} == {deck, budget}
+
+
+async def test_reused_provider_id_across_accounts_never_overwrites_the_other_scope(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    _, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    original = await only(service)
+    other = await account(session, "gmail-2")
+    original_source = email("another-source", at=SOURCE_AT, owner="gmail-2")
+    source_id = await cache(session, other, original_source)
+    linked = await session.get(MessageTable, source_id)
+    task = await ActionRepository(session).get_action(public_id)
+    assert linked is not None and task is not None
+    await ActionRepository(session).add_source(task.id, linked, other)
+    reply = email("reply", owner="gmail-2")
+    reply_id = await cache(session, other, reply)
+    assert (
+        await service.derive(
+            other, [planned(reply, signal(FollowUpKind.CANCELLED), reply_id)], ZONE
+        )
+        == 0
+    )
+    assert not await service.pending_for_messages(other.email_address, ["reply"])
+    assert await only(service) == original
+
+
+async def test_stale_alias_or_account_removal_disables_the_snapshot(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    key = await only(service)
+    owner.account_addresses = [" SAM@Example.com "]
+    await session.commit()
+    assert not await service.pending()
+    owner.account_addresses = []
+    await session.commit()
+    assert await only(service) == key
+    await AccountRepository(session).delete_by_id(owner.id)
+    await session.commit()
+    assert not await service.pending()
+    with pytest.raises(ActionConflictError):
+        await service.apply(key, 1)
+
+
+async def test_lost_thread_coverage_never_releases_another_unread_hold(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    key = await only(service)
+    await set_coverage(session, owner.id, ["deck"], complete=False)
+    await session.commit()
+    assert not await service.pending()
+    later = email("newer", at=NOW)
+    message_id = await cache(session, owner, later)
+    await set_coverage(session, owner.id, ["deck"], complete=True)
+    await session.commit()
+    assert not await service.pending()
+    await service.derive(owner, [planned(later, make_analysis(), message_id)], ZONE)
+    assert await only(service) == key
+
+
+async def test_preview_and_carried_membership_leave_recoverable_generation_untouched(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, _, basis = await queued(session, service)
+    digests = DigestService(session)
+    first = await digests.carried(owner.id, WINDOW.local_date)
+    assert first == (("later",), frozenset())
+    assert (
+        await digests.preview(
+            account_email=owner.email_address, window=WINDOW, generated_at=NOW, messages=[]
+        )
+        is None
+    )
+    additional = email("other", thread="unrelated", at=NOW)
+    key = await cache(session, owner, additional)
+    quiet = make_analysis()
+    saved = await AnalysisRepository(session).upsert_analysis(
+        key, "another-hash", "fake", "fake", "9", "9", quiet
+    )
+    item = planned(additional, quiet, key)
+    item.analysis_row_id = saved.id
+    preview = await digests.preview(
+        account_email=owner.email_address,
+        window=WINDOW,
+        generated_at=NOW,
+        messages=[item],
+        outside_ids=frozenset({"other"}),
+    )
+    assert preview is not None
+    assert [entry.message_key for entry in preview.items] == ["other"]
+    assert await digests.carried(owner.id, WINDOW.local_date) == first
+    assert await service.retry(owner, generation=basis.generation) == 1
+
+
+async def test_pending_job_cannot_cross_preference_revisions(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, _, basis = await queued(session, service)
+    assert basis.preferences_revision == 0
+    prefs = PreferencesService(session)
+    await prefs.save(PreferencesEdit(excluded_senders=("@example.com",)), 0)
+    await prefs.reset()
+    with pytest.raises(StaleBasisError):
+        await service.retry(owner)
+    assert await count(session) == 0
+
+
+@pytest.mark.parametrize("rule", ["@example.com", "SAM@example.com"])
+async def test_exclusion_after_derivation_hides_every_view_and_refuses_apply(
+    session: AsyncSession, service: ProposalService, rule: str
+) -> None:
+    owner, public_id, _ = await scene(session, service, FollowUpKind.CANCELLED)
+    proposal_id = await only(service)
+    await PreferencesService(session).save(PreferencesEdit(excluded_senders=(rule,)), 0)
+    assert not await service.pending()
+    assert not await service.pending_for_messages(owner.email_address, ["reply"])
+    assert not (await ActionService(session).get(public_id)).proposals
+    ignored = email("ignored", at=NOW)
+    assert (
+        await service.derive(owner, [planned(ignored, signal(FollowUpKind.CANCELLED))], ZONE) == 0
+    )
+    with pytest.raises(ActionConflictError):
+        await service.apply(proposal_id, 1)
+
+
+async def test_retraction_precedes_late_arrival_even_after_eviction(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner = await account(session)
+    source = email("source", at=SOURCE_AT)
+    await cache(session, owner, source)
+    await action(session, owner, [source])
+    message = email("withdraw", at=NOW)
+    key = await cache(session, owner, message)
+    withdrawn = make_analysis(review_reason=FollowUpReview.RETRACTED)
+    await service.derive(owner, [planned(message, withdrawn, key)], ZONE)
+    await session.execute(delete(MessageTable).where(MessageTable.id == key))
+    await session.commit()
+    for minutes, expected in [(-1, 0), (0, 0), (1, 1)]:
+        reply = email(str(minutes), at=NOW + timedelta(minutes=minutes))
+        key = await cache(session, owner, reply)
+        item = planned(reply, signal(FollowUpKind.CANCELLED), key)
+        assert await service.derive(owner, [item], ZONE) == expected
+    assert [p.provider_message_id for p in await service.pending()] == ["1"]
+
+
+async def test_alias_added_after_display_blocks_every_view_and_decision(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner = await account(session)
+    source = email("source", at=SOURCE_AT)
+    await cache(session, owner, source)
+    public_id = await action(session, owner, [source])
+    reply = email("reply").model_copy(
+        update={"sender": EmailContact(address="Owner@M\u00dcNICH.example")}
+    )
+    key = await cache(session, owner, reply)
+    await service.derive(owner, [planned(reply, signal(FollowUpKind.CANCELLED), key)], ZONE)
+    old = await only(service)
+    owner.account_addresses = ["owner@m\u00fcnich.example"]
+    await session.commit()
+    assert not await service.pending()
+    assert not await service.pending_for_messages(owner.email_address, ["reply"])
+    assert not (await ActionService(session).get(public_id)).proposals
+    with pytest.raises(ActionConflictError):
+        await service.apply(old, 1)
+
+
+async def test_conflicting_reanalysis_holds_an_unchanged_event(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, reply = await scene(
+        session, service, FollowUpKind.CANCELLED, title="Send the deck and budget"
+    )
+    old = await only(service)
+    cancellation = signal(FollowUpKind.CANCELLED)
+    change = signal(FollowUpKind.NEW_DEADLINE, objects=("budget",))
+    conflict = make_analysis(events=cancellation.events + change.events)
+    assert await service.derive(owner, [planned(reply, conflict)], ZONE) == 0
+    await reconcile_support(session, owner, "deck", SOURCE_AT, {"reply"}, frozenset())
+    await session.commit()
+    assert not await service.pending()
+    with pytest.raises(ActionConflictError):
+        await service.apply(old, 1)
+    await session.refresh(owner)
+    assert await service.derive(owner, [planned(reply, cancellation)], ZONE) == 0
+    assert await only(service) == old
+
+
+async def test_revalidated_equivalent_deadline_has_fresh_identity_and_evidence(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, reply = await scene(session, service, FollowUpKind.NEW_DEADLINE)
+    old = await only(service)
+    (event,) = signal(FollowUpKind.NEW_DEADLINE).events
+    shorter = event.model_copy(update={"evidence": "next Monday"})
+    item = planned(reply, make_analysis(events=(shorter,)))
+    assert await service.derive(owner, [item], ZONE) == 1
+    (current,) = await service.pending()
+    assert current.id != old and current.evidence == "next Monday" and current.object_text == "deck"
+    assert await count(session) == 1
+    with pytest.raises(ProposalNotFoundError):
+        await service.apply(old, 1)
+
+
+async def test_new_generation_holds_previous_offer_until_matching_finishes(
+    session: AsyncSession, service: ProposalService
+) -> None:
+    owner, _, item, _ = await queued(session, service)
+    assert await service.retry(owner) == 1
+    old = await only(service)
+    basis = await service.capture(owner, [item.ranked.message])
+    await DigestService(session).save(
+        account_id=owner.id,
+        account_email=owner.email_address,
+        window=WINDOW,
+        messages=[item],
+        coverage=COVERAGE,
+        basis=basis,
+    )
+    with pytest.raises(ActionConflictError):
+        await service.apply(old, 1)
+    await session.refresh(owner)
+    assert await service.retry(owner) == 0
+    assert await only(service) == old

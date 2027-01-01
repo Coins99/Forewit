@@ -13,6 +13,9 @@ class ThreadSnapshot:
 
     messages: tuple[NormalizedMessage, ...] = ()
     discarded_ids: frozenset[str] = frozenset()
+    # False means at least one item could not be accounted for. Mapped
+    # messages are still useful, but the read cannot lift proposal holds.
+    complete: bool = True
 
 
 @runtime_checkable

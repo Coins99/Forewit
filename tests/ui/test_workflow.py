@@ -88,7 +88,7 @@ from mailbrief.domain.messages import RankedMessage
 from mailbrief.domain.preferences import OwnerPreferences, PreferencesEdit
 from mailbrief.domain.projects import AreaEdit, LifeArea, Project, ProjectEdit
 from mailbrief.domain.recurrence import RepeatEdit, RepeatRule
-from mailbrief.domain.search import SearchResults
+from mailbrief.domain.search import SearchHit, SearchResults
 from mailbrief.domain.today import DaySummary
 from mailbrief.domain.weekly_review import WeeklyReview, WeeklyReviewRecord
 from mailbrief.domain.work_blocks import BlockSaved, BlockTime, WorkBlock
@@ -156,7 +156,13 @@ class FakeBackend(FakeDrafts):
     ) -> InboxPage:
         return await self.inbox_messages(account_email, query=query)
 
-    async def search(self, text: str, account_email: str | None) -> SearchResults:
+    async def current_search_hit(self, hit: SearchHit) -> bool:
+        return hit.provider_account_id is None or hit in self.search_results.hits
+
+    async def search(
+        self, text: str, account_email: str | None, *, related: bool = False
+    ) -> SearchResults:
+        self.related_search = related
         self.searches.append((text, account_email))
         if self.search_fail is not None:
             raise self.search_fail

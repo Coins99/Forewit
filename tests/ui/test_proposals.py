@@ -253,6 +253,18 @@ def test_the_apply_button_follows_the_selected_rows_effect(dialog: ProposalsDial
     assert dialog.apply_button.accessibleName() == "Apply: Complete it (delivered)"
 
 
+def test_dialog_shows_separate_exact_spans_only_when_needed(dialog: ProposalsDialog) -> None:
+    compact = make_proposal(id=1, evidence="Cancel", object_text="<b>slides</b>")
+    full = make_proposal(id=2, evidence="Cancel the budget", object_text="budget")
+    dialog.show_proposals(make_action(proposals=(compact, full)), TORONTO, TODAY)
+    assert dialog.evidence.textFormat() == Qt.TextFormat.PlainText
+    assert dialog.evidence.text() == "“Cancel” · Item “<b>slides</b>”"
+    dialog.listing.setCurrentRow(1)
+    assert dialog.evidence.text() == "“Cancel the budget”"
+    dialog.show_proposals(None, TORONTO, TODAY)
+    assert not dialog.evidence.text()
+
+
 def test_text_from_an_email_is_plain_and_never_a_mnemonic(dialog: ProposalsDialog) -> None:
     words = make_proposal(**{**NEW_WORDS, "deadline_text": "Q&A <b>day</b>"})
     dialog.show_proposals(make_action(proposals=(words,)), TORONTO, TODAY)

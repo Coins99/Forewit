@@ -1,0 +1,83 @@
+# Forewit offline evaluation, locked before collecting any independent judgments.
+version = 1
+base_commit = "6b1f9821a2ad0b42d6dc0efbf677d0733badc2f0"
+data_class = "synthetic"
+seed = 217
+holdout_sealed = false
+
+[splits]
+development_search = ["overnight-20", "dev-30", "holdout-10"]
+development_search_count = 60
+development_query_count = 40
+regression_threads = 18
+holdout_search_id = "retrieval-v1"
+holdout_sequences_id = "updates-v1"
+order = ["train", "development", "holdout"]
+cutoff = "2027-01-01T00:00:00Z"
+unit = "thread"
+disjoint = ["threads", "senders", "messages", "templates"]
+# Train and development examples predate cutoff. The unseen partitions start at cutoff.
+# Keep regression threads apart. No test-derived aliases or future feedback in training.
+
+[queries]
+identifiers = 15
+fragments = 15
+partial_overlap = 15
+paraphrases = 25
+multilingual = 15
+no_answer = 15
+
+[sequences]
+corrections = 10
+ambiguous_negatives = 10
+deadline_boundaries = 10
+delivery_ownership = 10
+concurrent_changes = 10
+
+[labels]
+required = ["query_id", "primary_slice", "tags", "accepted_source_sets", "grades", "thread_cluster"]
+tags = ["language", "distractors", "multiple_sources"]
+grades = [0, 1, 2]
+empty_sets = "no_answer"
+require_independent_review = true
+
+[retrieval]
+scope = ["dataset", "provider", "provider_account_id"]
+projection_version = 1
+fields = ["subject", "sender_name", "sender_address", "retained_preview"]
+diagnostic_preview_chars = [80, 160]
+methods = ["exact", "overlap", "exact_then_bm25", "dev_aliases", "dense", "fusion"]
+fts5_weights = [4, 2, 2, 1]
+# Later model comparisons require separate locked tooling, local files and pinned revisions.
+allowed_models = ["sentence-transformers/all-MiniLM-L6-v2", "intfloat/multilingual-e5-small"]
+allow_downloads = false
+top_k = 20
+fusion_rank_constant = 60
+
+[resources]
+rows = [10000, 50000, 100000]
+repetitions_per_query = 1
+debounce_ms = 200
+warm_p95_after_debounce_ms = 250
+# A provisional experimental process cap including interpreter and test data.
+peak_working_set_mib = 512
+index_build_seconds = 30
+
+[report]
+primary = ["paraphrase_hit_at_5", "protected_exact_losses", "false_support_on_empty"]
+secondary = ["hit_at_5", "top_1", "recall_at_20", "all_required_at_20"]
+timing = ["cold_build", "first_useful_result", "warm_p95", "cpu", "peak_working_set", "index_lag"]
+slices = ["primary_slice", "language", "distractors", "multiple_sources"]
+pairing = "same queries, scope, projection, rank budget and source labels"
+uncertainty = "paired wins, losses and raw differences with thread-cluster bootstrap intervals when estimable"
+undefined = "omit"
+# Freeze harness, settings, splits and reviewed labels by hash before scoring unseen examples.
+# Reject overlap, missing judgments and protected losses. Underpowered slices remain exploratory.
+# Retuning after viewing labels requires a fresh independent holdout.
+
+[sha256]
+# Original forewit_retrieval_eval.py, before importing into the repository.
+original_diagnostic = "c66ee7016b75df836fc32533556d313eedc40a460696136562c6a15cda3bc748"
+"dev-30.json" = "77484e7f4a75d033b41dd464cf5f72b223548c017967d87539326535306c0d3a"
+"holdout-10.json" = "ae9a97c358e118156ee01a335ea03276f59bc771bb86c44a6d9b99e8d46144e5"
+"overnight-20.json" = "82ff41e1a3ef42328e24071c5f58cd395e8330ed9fb7d6ee24d19060bc716adb"

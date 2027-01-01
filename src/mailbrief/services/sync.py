@@ -9,6 +9,7 @@ from typing import Any, Final
 
 from mailbrief.domain.digests import SyncProgress, SyncResult, SyncStage, SyncStatus
 from mailbrief.domain.messages import MessagePage
+from mailbrief.domain.run_stats import observe
 from mailbrief.ports.email_provider import EmailProvider
 from mailbrief.ports.errors import (
     AuthenticationRequiredError,
@@ -107,6 +108,7 @@ class SyncService:
         progress: Callable[[SyncProgress], None] | None = None,
         cancel: asyncio.Event | None = None,
         record_last_sync: bool = True,
+        gmail_account: str | None = None,
     ) -> SyncResult:
         """Fetch every page for the local-day window, committing each page as it arrives.
 
@@ -131,6 +133,7 @@ class SyncService:
             progress=progress,
             cancel=cancel,
             record_last_sync=record_last_sync,
+            gmail_account=gmail_account,
         )
 
     async def sync_inbox(
@@ -173,6 +176,7 @@ class SyncService:
         cancel: asyncio.Event | None,
         record_last_sync: bool,
         resume_inbox: bool = False,
+        gmail_account: str | None = None,
     ) -> SyncResult:
         scans = None
         if resume_inbox:
@@ -261,6 +265,19 @@ class SyncService:
                         if cancel is not None and cancel.is_set():
                             return await finish(SyncStatus.CANCELLED, None)
 
+                        if gmail_account is not None and any(
+                            m.provider.value != "gmail" or m.provider_account_id != gmail_account
+                            for m in page.messages
+                        ):
+                            raise ProviderResponseError("Gmail returned a different account.")
+                        if page.discarded_ids:
+                            owner = await self._account_repo.get_by_id(account_id)
+                            if (
+                                owner is None
+                                or owner.provider_account_id != page.discarded_account_id
+                            ):
+                                raise ProviderResponseError("Unconfirmed discard account.")
+                            await self._message_repo.confirm_discard(account_id, page.discarded_ids)
                         await self._message_repo.upsert_messages(account_id, page.messages)
                         pages_count += 1
                         messages_count += len(page.messages)
@@ -285,6 +302,7 @@ class SyncService:
                             failed_message_count=failed_count,
                         )
                         await self._commit()
+                        observe(account_id, page.messages)
                         committed = (pages_count, messages_count, failed_count, continuation)
                         emit_progress()
 

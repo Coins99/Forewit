@@ -10,10 +10,13 @@ from datetime import date, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.domain.digests import DailyDigest, DigestSection, SavedBriefSummary
+from mailbrief.services.proposals import ProposalService
 from mailbrief.storage.repositories import DigestRepository
+from mailbrief.storage.tables import AccountTable, DigestTable
 
 CATCH_UP_DAYS: Final = 7
 HISTORY_LIMIT: Final = 60
@@ -84,6 +87,8 @@ def coverage_line(brief: DailyDigest | SavedBriefSummary) -> str:
             f" Summarized on this computer: {len(brief.items)} selected messages. "
             "Check Inbox for other mail."
         )
+    if isinstance(brief, DailyDigest) and brief.updates_need_review:
+        line += " Action updates need review. Run Sync and review to check the latest mail."
     return line
 
 
@@ -95,10 +100,30 @@ def outside_count(brief: DailyDigest | SavedBriefSummary) -> int:
     return sum(item.section is DigestSection.FOLLOW_UPS for item in brief.items)
 
 
+async def refresh_derivation(
+    session: AsyncSession, brief: DailyDigest, account_id: int, generation: str
+) -> DailyDigest:
+    """Show the committed task matches and review flags for this exact save."""
+    saved = await session.scalar(
+        select(DigestTable)
+        .where(
+            DigestTable.account_id == account_id,
+            DigestTable.local_date == brief.local_date,
+            DigestTable.generation == generation,
+            DigestTable.derivation_state == "complete",
+        )
+        .execution_options(populate_existing=True)
+    )
+    if saved is None:
+        return brief.model_copy(update={"updates_need_review": True})
+    return await DigestRepository(session).load_domain(saved, brief.account_id)
+
+
 class BriefHistory:
     """Read saved Gmail briefs; nothing here contacts Gmail or an AI provider."""
 
     def __init__(self, session: AsyncSession) -> None:
+        self._session = session
         self._digests = DigestRepository(session)
 
     async def list_saved(self, limit: int = HISTORY_LIMIT) -> tuple[SavedBriefSummary, ...]:
@@ -107,7 +132,40 @@ class BriefHistory:
 
     async def get(self, account_email: str, local_date: date) -> DailyDigest | None:
         """One account's brief for a date, with its suggestions, like the latest one."""
-        return await self._digests.get_for_account_date(account_email, local_date)
+        return await self.resume(
+            await self._digests.get_for_account_date(account_email, local_date)
+        )
+
+    async def resume(self, brief: DailyDigest | None) -> DailyDigest | None:
+        """Repair an interrupted save on open using only its original local evidence."""
+        if brief is None or not brief.items:
+            return brief
+        rows = (
+            await self._session.execute(
+                select(AccountTable, DigestTable.generation, DigestTable.derivation_state)
+                .join(DigestTable, DigestTable.account_id == AccountTable.id)
+                .where(
+                    AccountTable.provider == "gmail",
+                    AccountTable.email_address == brief.account_id,
+                    DigestTable.local_date == brief.local_date,
+                    DigestTable.generated_at_utc == brief.generated_at_utc,
+                )
+                .limit(2)
+            )
+        ).all()
+        if len(rows) != 1:
+            return brief.model_copy(update={"updates_need_review": True})
+        account, generation, state = rows[0]
+        if generation and state in {"failed", "pending"}:
+            try:
+                await ProposalService(self._session).retry(
+                    account, brief.local_date, generation=generation
+                )
+                return await refresh_derivation(self._session, brief, account.id, generation)
+            except Exception:
+                await self._session.rollback()
+                return brief.model_copy(update={"updates_need_review": True})
+        return brief
 
     async def accounts_for(self, local_date: date) -> tuple[str, ...]:
         """The Gmail accounts with a saved brief for a date, sorted."""

@@ -91,7 +91,7 @@ def candidate_values(**overrides: object) -> dict[str, object]:
 
 
 def test_schema_version_is_pinned() -> None:
-    assert ANALYSIS_SCHEMA_VERSION == "7"
+    assert ANALYSIS_SCHEMA_VERSION == "11"
 
 
 def test_message_analysis_round_trips_as_json() -> None:
@@ -235,7 +235,7 @@ def test_candidate_accepts_unbounded_provider_text() -> None:
 
 
 # The follow-up fields default to none here only, like actions; the wire schema requires them.
-_OPTIONAL = {"actions", "follow_up", "follow_up_evidence"}
+_OPTIONAL = {"actions", "events", "follow_up", "follow_up_evidence"}
 
 
 @pytest.mark.parametrize("field", sorted(set(AnalysisCandidate.model_fields) - _OPTIONAL))

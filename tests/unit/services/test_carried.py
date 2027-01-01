@@ -719,3 +719,50 @@ async def test_a_manual_run_still_leaves_out_a_carried_message_that_fails_and_co
     assert result.digest is not None and result.digest.status is DigestStatus.PARTIAL
     assert keys_of(result.digest) == {"m1", "m2"}
     assert result.coverage is not None and result.coverage.failed == 1
+
+
+@pytest.mark.parametrize("count", [9, 10])
+async def test_displaced_arrivals_do_not_change_ready_cost_or_saved_brief(
+    session: AsyncSession,
+    count: int,
+) -> None:
+    await build(
+        session,
+        FakeAIProvider([answer_all(), answer_all()]),
+        RecordingGate(True),
+        messages=brief_inbox(count),
+    ).generate(tz_key=BRIEF_ZONE)
+    before = await saved_brief(session)
+    assert len(before.items) == count
+    mailbox = brief_inbox(count + 1)
+    mailbox[-1] = mailbox[-1].model_copy(update={"is_starred": True})
+    provider = FakeAIProvider()
+    service = build(session, provider, NoAsking(answer=False), messages=mailbox)
+    reader = with_reader(service, mailbox)
+    for _ in range(2):
+        result = await service.generate(tz_key=BRIEF_ZONE, automatic=True)
+        assert result.sync.overflow_count == int(count == 10)
+        assert result.ready == int(count == 9)
+        assert (result.deferred, result.unrefreshed) == (0, 0)
+        assert result.status is BriefStatus.READY_FOR_REVIEW
+        assert result.ai_calls == provider.calls == 0 and reader.fetched == []
+        assert await saved_brief(session) == before
+
+
+async def test_review_reconciles_displaced_arrivals_at_cap_one(session: AsyncSession) -> None:
+    service, account = await scene(session, today=inbox(*INBOX))
+    sync, _ = await service.prepare_daily_shortlist(
+        tz_key=ZONE, now_utc=NOW, shortlist_limit=1, carried=("a5",)
+    )
+    assert sync.overflow_count == 1
+    assert sync.shortlisted_message_keys == ("a5",)
+    assert await declined(session, account) == set()
+
+    gate = Choosing(("a1",))
+    reviewed, _ = await service.prepare_daily_shortlist(
+        tz_key=ZONE, now_utc=NOW, shortlist_limit=1, carried=("a5",), shortlist_gate=gate
+    )
+    assert gate.offered[0][0] == ("a5",)
+    assert reviewed.shortlisted_message_keys == ("a1",)
+    assert reviewed.overflow_count == 0
+    assert await declined(session, account) == {"a5"}

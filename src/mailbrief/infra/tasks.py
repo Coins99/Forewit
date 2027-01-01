@@ -55,17 +55,27 @@ async def guarded[T](
     The operation is a factory so refusing it creates no unawaited coroutine. A
     completed result is checked again before it can be published.
     """
-    if (cancel is not None and cancel.is_set()) or (allowed is not None and not await allowed()):
-        raise OperationStopped()
     if allowed is None and cancel is None:
         return await operation()
+
+    async def check() -> None:
+        if cancel is not None and cancel.is_set():
+            raise OperationStopped()
+        if allowed is not None and not await allowed():
+            raise OperationStopped()
+        if cancel is not None and cancel.is_set():
+            raise OperationStopped()
+
+    await check()
 
     async def stopped() -> None:
         if allowed is None:
             assert cancel is not None
             await cancel.wait()
             return
-        while await allowed():
+        # The initial check just succeeded. Don't start another database read
+        # alongside short operations only to cancel it when they finish.
+        while True:
             if cancel is None:
                 await asyncio.sleep(0.25)
             else:
@@ -74,6 +84,8 @@ async def guarded[T](
                     return
                 except TimeoutError:
                     pass
+            if not await allowed():
+                return
 
     work = asyncio.create_task(operation())
     watch = asyncio.create_task(stopped())
@@ -85,10 +97,7 @@ async def guarded[T](
         watch.cancel()
         await asyncio.gather(watch, return_exceptions=True)
         result = await work
-        if (cancel is not None and cancel.is_set()) or (
-            allowed is not None and not await allowed()
-        ):
-            raise OperationStopped()
+        await check()
         return result
     finally:
         work.cancel()

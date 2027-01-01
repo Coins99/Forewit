@@ -28,6 +28,8 @@ from tests.unit.services.test_brief_service import (
     RangeProvider,
     RecordingGate,
     build,
+    cancellation_signal,
+    cancellation_texts,
     inbox,
     link_m0_to_an_action,
     texts_for,
@@ -338,8 +340,10 @@ async def test_an_automatic_run_takes_no_review_and_no_choices(session: AsyncSes
 
 
 async def test_an_automatic_brief_still_derives_proposals(session: AsyncSession) -> None:
-    signal = answer_all(follow_up="cancelled", follow_up_evidence="waiting on it")
-    manual = build(session, FakeAIProvider([signal]), RecordingGate(True))
+    signal = cancellation_signal()
+    manual = build(
+        session, FakeAIProvider([signal]), RecordingGate(True), texts=cancellation_texts(inbox())
+    )
     await manual.generate(tz_key=ZONE, include_ids=("m1",), shortlist_limit=1)
     public_id = await link_m0_to_an_action(session)
     owner = await AccountRepository(session).get_by_email("user@example.com")
@@ -348,9 +352,12 @@ async def test_an_automatic_brief_still_derives_proposals(session: AsyncSession)
     await session.commit()
 
     # m1, in the day's brief, follows the action's source m0 in its thread; m0 is the new one.
-    result = await build(session, FakeAIProvider([answer_all()]), NoAsking(answer=False)).generate(
-        tz_key=ZONE, automatic=True
-    )
+    result = await build(
+        session,
+        FakeAIProvider([answer_all()]),
+        NoAsking(answer=False),
+        texts=cancellation_texts(inbox()),
+    ).generate(tz_key=ZONE, automatic=True)
 
     assert result.status is BriefStatus.SAVED and result.proposals_created == 1
     (proposal,) = await ProposalService(session).pending()

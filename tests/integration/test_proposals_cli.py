@@ -24,7 +24,12 @@ from tests.integration.test_brief_cli import (  # noqa: F401 - fixtures used by 
     vault,
 )
 from tests.integration.test_threads_cli import sync, track_a1
-from tests.unit.providers.groq.groq_fixtures import results_body, sent_messages, wire_result
+from tests.unit.providers.groq.groq_fixtures import (
+    results_body,
+    sent_messages,
+    wire_event,
+    wire_result,
+)
 
 QUOTE = "quarterly budget by Friday"
 
@@ -37,8 +42,7 @@ def answer_with_a_new_deadline(request: httpx.Request) -> httpx.Response:
             sent["body"][:40],
             deadline_text="by Friday",
             deadline_date="2026-09-18",
-            follow_up="new_deadline",
-            follow_up_evidence=QUOTE,
+            events=[wire_event(QUOTE)],
         )
         for sent in sent_messages(request)
     ]

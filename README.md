@@ -23,6 +23,8 @@ verification record and adaptations for existing workflows.
   ([Ranking](docs/ranking.md)).
 - See your day at a glance on Today: what's overdue, due or planned, today's events and
   new replies ([Today](docs/today.md)).
+- Review separate changes to your tasks from the same reply. Each proposal shows its
+  own evidence. Apply or dismiss one without deciding the others.
 - Keep track of actions, plans, target dates and follow-up replies.
 - Keep your own calendar events beside your open actions' deadlines and target dates,
   and see your Google Calendar there too, read-only ([Calendar](docs/calendar.md)).
@@ -43,6 +45,10 @@ See [project status](docs/project-status.md) for the milestone record and
 [platform acceptance](docs/m5-acceptance.md) for outstanding checks.
 
 ## Engineering overview
+
+Run `uv run python -m scripts.forewit_eval.walkthrough` to try a
+[two-task brief](docs/forewit-two.md) with synthetic messages and a temporary database.
+It demonstrates verified reuse, independent decisions, Undo and restart recovery offline.
 
 Forewit combines a **Python 3.13 / PySide6** desktop with **SQLite, SQLAlchemy and Alembic**, provider interfaces, and validated **Pydantic** contracts for optional AI assistance.
 

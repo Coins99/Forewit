@@ -308,3 +308,55 @@ async def test_a_search_logs_nothing_of_the_query_or_the_titles_it_found(
     ours = [r.getMessage().lower() for r in caplog.records if r.name.startswith("mailbrief")]
     assert ours and not any("secretword" in message or "budget" in message for message in ours)
     assert "secretword" not in str(refused.value).lower()
+
+
+@pytest.mark.parametrize(
+    "query", ["budget lease", "bUDget budGET lease", "BUDG leas", "lease budget other"]
+)
+async def test_related_preserves_exact_order_and_boosts_subject_only_on_partial_ties(
+    session: AsyncSession,
+    query: str,
+) -> None:
+    await add_mail(
+        session, OWNER, ("m1", "Zero", True), ("m2", "Budget", True), ("m3", "Lease budget", False)
+    )
+    await add_mail(session, "other@example.com", ("x1", "Budget lease other", True))
+    service = SearchService(session)
+    exact = await service.search(query, account_email=OWNER)
+    related = await service.search(query, account_email=OWNER, related=True)
+    assert related.hits[: len(exact.hits)] == exact.hits
+    expected = ["m3", "m2", "m1"] if query.endswith("other") else ["m2", "m3", "m1"]
+    assert [hit.message_id for hit in related.hits] == expected
+
+
+@pytest.mark.parametrize("fragment", ["50%", "x_z", "x\\z", 'a"b', "\u7533\u8acb", "\u00c9cole"])
+async def test_related_quotes_unicode_and_wildcards_are_literal(
+    session: AsyncSession,
+    fragment: str,
+) -> None:
+    await add_mail(
+        session, OWNER, ("wanted", fragment, True), ("other", "501 xaz \u00e9cole", True)
+    )
+    found = await SearchService(session).search(
+        f"{fragment} absent", account_email=OWNER, related=True
+    )
+    assert [hit.message_id for hit in found.hits] == ["wanted"]
+
+
+async def test_related_limits_and_ambiguous_gmail_identity_leave_planner_available(
+    session: AsyncSession,
+) -> None:
+    await add_task(session, "Budget absent")
+    await add_mail(session, OWNER, *((f"m{i}", f"Budget {i}", True) for i in range(9)))
+    service = SearchService(session)
+    query = "budget absent"
+    found = await service.search(query, account_email=OWNER, related=True)
+    assert len(found.hits) == 9 and found.more == {SearchKind.MAIL}
+    await AccountRepository(session).upsert(
+        AccountIdentity(
+            provider=ProviderKind.GMAIL, provider_account_id="another-id", email_address=OWNER
+        )
+    )
+    await session.commit()
+    ambiguous = await service.search(query, account_email=OWNER, related=True)
+    assert [hit.kind for hit in ambiguous.hits] == [SearchKind.ACTION]

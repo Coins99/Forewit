@@ -11,6 +11,9 @@ from mailbrief.domain.analysis import (
     ActionSuggestion,
     AnalysisCategory,
     DeadlinePrecision,
+    FollowUpEvent,
+    FollowUpKind,
+    FollowUpReview,
     MessageAnalysis,
     TargetReason,
 )
@@ -1122,3 +1125,43 @@ async def test_save_rankings_reads_only_the_rows_it_was_not_given(database: Data
             ("m1", 6),
             ("m2", 7),
         ]
+
+
+@pytest.mark.asyncio
+async def test_scoped_event_storage_validates_children_and_replaces_proof(
+    database: Database,
+) -> None:
+    _, (message_id,) = await _account_and_messages(database, "msg-1")
+    quote = "Cancel the slides"
+    analysis = make_analysis(
+        events=(
+            FollowUpEvent(kind=FollowUpKind.CANCELLED, object_text="slides", evidence=quote),
+            FollowUpEvent(
+                kind=FollowUpKind.DELIVERED, object_text="budget", evidence="budget done"
+            ),
+        ),
+        evidence=quote,
+    )
+
+    async with database.transaction() as session:
+        row = await AnalysisRepository(session).upsert_analysis(
+            message_id, "hash", "provider", "model", "9", "9", analysis, verification="proof"
+        )
+        assert row.output_version == 1
+        assert row.events_json and row.events_json["excerpts"] == ["budget done"]
+        assert AnalysisRepository.to_domain(row, analysis.message_key) == analysis
+        changes: tuple[dict[str, object], ...] = ({"excerpts": []}, {"version": 2}, {"events": []})
+        for damaged in changes:
+            stored = row.events_json
+            row.events_json = {**stored, **damaged}
+            with pytest.raises(ValueError):
+                AnalysisRepository.to_domain(row, analysis.message_key)
+            row.events_json = stored
+
+    async with database.transaction() as session:
+        review = make_analysis(review_reason=FollowUpReview.AMBIGUOUS)
+        row = await AnalysisRepository(session).upsert_analysis(
+            message_id, "hash", "provider", "model", "9", "9", review
+        )
+        assert row.output_version == 2 and row.verification is None
+        assert AnalysisRepository.to_domain(row, review.message_key) == review

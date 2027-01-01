@@ -14,6 +14,7 @@ from mailbrief.domain.messages import AccountIdentity, MessagePage, NormalizedMe
 from mailbrief.infra.tasks import gather_or_cancel
 from mailbrief.ports.errors import (
     AuthenticationRequiredError,
+    MessageDiscardedError,
     MessageUnavailableError,
     ProviderResponseError,
 )
@@ -21,7 +22,7 @@ from mailbrief.ports.threads import ThreadSnapshot
 from mailbrief.providers.gmail.body import extract_body
 from mailbrief.providers.gmail.client import GmailClient, message_id
 from mailbrief.providers.gmail.errors import response_error
-from mailbrief.providers.gmail.mapper import map_metadata
+from mailbrief.providers.gmail.mapper import label_fingerprint, map_metadata, provider_revision
 
 # A tracked thread never counts drafts, trashed or spam messages (ADR 0015).
 _IGNORED_LABELS = frozenset({"DRAFT", "TRASH", "SPAM"})
@@ -79,17 +80,39 @@ class GmailProvider:
         A message in Trash or Spam is unavailable: its text is never extracted.
         """
         identifier = message_id(provider_message_id)
+        account = self._account
         async with self._slots:
             raw = await self._client.message(identifier)
             if raw is None:
                 raise MessageUnavailableError("The Gmail message is no longer available.")
-            if _DISCARDED_LABELS & _labels(raw):
-                raise MessageUnavailableError("The Gmail message is in Trash or Spam.")
+            fingerprint = label_fingerprint(raw.get("labelIds"))
+            if raw.get("id") != identifier or fingerprint is None:
+                raise response_error("Gmail did not confirm message identity and labels.")
+
+            def require_same_account() -> None:
+                if account is not self._account:
+                    raise AuthenticationRequiredError("The connected Gmail account changed.")
 
             async def fetch_part(attachment: str) -> dict[str, object] | None:
+                require_same_account()
                 return await self._client.part_data(identifier, attachment)
 
-            return await extract_body(raw, identifier, fetch_part)
+            require_same_account()
+            labels = _labels(raw)
+            if account is not None and _DISCARDED_LABELS & labels:
+                raise MessageDiscardedError(account.provider_account_id)
+            if _IGNORED_LABELS & labels:
+                raise MessageUnavailableError("The Gmail message is a draft or in Trash or Spam.")
+            body = await extract_body(raw, identifier, fetch_part)
+            require_same_account()
+            return body.model_copy(
+                update={
+                    "provider_account_id": account.provider_account_id if account else None,
+                    "provider_revision": provider_revision(raw),
+                    "labels_known": True,
+                    "label_fingerprint": fingerprint,
+                }
+            )
 
     async def fetch_thread(self, provider_thread_id: str) -> ThreadSnapshot:
         """A thread's message metadata, oldest first; never bodies or attachments.
@@ -105,32 +128,47 @@ class GmailProvider:
         account = self._account
         async with self._slots:
             raw = await self._client.thread(identifier)
+        if account is not self._account:
+            raise AuthenticationRequiredError("The connected Gmail account changed.")
         if raw is None:
             raise MessageUnavailableError("The Gmail thread is no longer available.")
         items = raw.get("messages", [])
-        if not isinstance(items, list):
+        if not isinstance(items, list) or raw.get("id", identifier) != identifier:
             raise response_error("Gmail returned an invalid thread.")
         messages: list[NormalizedMessage] = []
         discarded: set[str] = set()
+        observed: set[str] = set()
+        complete = "messages" in raw
         for item in items:
             if not isinstance(item, dict) or item.get("threadId") != identifier:
+                complete = False
                 continue
+            try:
+                found = message_id(item.get("id"))
+            except ProviderResponseError:
+                complete = False
+                continue
+            if found in observed or label_fingerprint(item.get("labelIds")) is None:
+                complete = False
+                discarded.discard(found)
+                continue
+            observed.add(found)
             labels = _labels(item)
             if _DISCARDED_LABELS & labels:
-                found = item.get("id")
-                if isinstance(found, str) and found:
-                    discarded.add(found)
+                discarded.add(found)
             if _IGNORED_LABELS & labels:
                 continue
             try:
                 messages.append(map_metadata(item, account))
             except ProviderResponseError:
+                complete = False
                 continue
         return ThreadSnapshot(
             messages=tuple(
                 sorted(messages, key=lambda item: (item.received_at_utc, item.provider_message_id))
             ),
             discarded_ids=frozenset(discarded),
+            complete=complete,
         )
 
     async def iter_message_pages(
@@ -238,12 +276,22 @@ class GmailProvider:
         number = 0
         account = self._account
 
-        async def fetch(identifier: str) -> NormalizedMessage | None | ProviderResponseError:
+        async def fetch(identifier: str) -> NormalizedMessage | str | None | ProviderResponseError:
             async with self._slots:
                 try:
                     raw = await self._client.metadata(identifier)
                     if raw is None:
                         return None  # Mail deleted between list and get.
+                    if (
+                        raw.get("id") != identifier
+                        or label_fingerprint(raw.get("labelIds")) is None
+                    ):
+                        raise response_error("Gmail did not confirm message identity and labels.")
+                    labels = _labels(raw)
+                    if _DISCARDED_LABELS & labels:
+                        return identifier
+                    if _IGNORED_LABELS & labels:
+                        return None
                     message = map_metadata(raw, account)
                     if message.provider_message_id != identifier:
                         raise response_error("Gmail returned mismatched message metadata.")
@@ -283,10 +331,15 @@ class GmailProvider:
                     seen_ids.add(identifier)
                     identifiers.append(identifier)
             results = await gather_or_cancel(fetch(identifier) for identifier in identifiers)
+            if account is not self._account:
+                raise AuthenticationRequiredError("The connected Gmail account changed.")
+            discarded = frozenset(item for item in results if isinstance(item, str))
             number += 1
             yield MessagePage(
                 page_number=number,
                 messages=tuple(item for item in results if isinstance(item, NormalizedMessage)),
+                discarded_ids=discarded,
+                discarded_account_id=account.provider_account_id if discarded else None,
                 failed_message_count=sum(
                     isinstance(item, ProviderResponseError) for item in results
                 ),

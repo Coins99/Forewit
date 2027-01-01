@@ -30,8 +30,8 @@ _UTC_NAMES = {"utc": "UTC", "etc/utc": "Etc/UTC"}
 # abbreviations ending in T (ET, PT, PST, EDT, CEST, AEST) are matched case-sensitively so
 # "at 5pm" never matches; a false positive such as "SUBMIT IT BY 5PM" only drops the time.
 ZONE_TOKEN_PATTERN = re.compile(
-    r"\b[A-Z]{1,4}T\b"
-    r"|(?i:\b(?:UTC|GMT)(?:\s?[+-]\d{1,2}(?::?\d{2})?)?\b)"
+    r"(?i:\b(?:UTC|GMT)(?:\s?[+−-]\s?\d{1,2}(?::?\d{2})?)?\b)"
+    r"|\b[A-Z]{1,4}T\b"
     r"|(?i:\b(?:Eastern|Pacific|Central|Mountain|Atlantic)\b)"
     r"|北京时间|东八区"
 )

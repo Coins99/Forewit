@@ -14,10 +14,11 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
 
 from mailbrief.domain.analysis import (
     MAX_ANALYSIS_BATCH,
+    MAX_FOLLOW_UPS,
     AIUsage,
     AnalysisCandidate,
     AnalysisProblem,
@@ -44,6 +45,7 @@ from mailbrief.domain.drafting import (
 )
 from mailbrief.errors import ConfigurationError
 from mailbrief.infra.http_retry import VerdictKind, classify_groq_response, parse_retry_delay
+from mailbrief.ports.dispatch import before_attempt
 from mailbrief.ports.errors import (
     AIAuthenticationError,
     AICredentialsMissingError,
@@ -59,7 +61,7 @@ from mailbrief.ports.errors import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "groq-2026-11-13.1"
+PROMPT_VERSION = "groq-2026-12-31.1"
 CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 PROVIDER_NAME = "groq"
 MAX_RETRIES = 3
@@ -104,14 +106,15 @@ INSTRUCTIONS = (
     "- confidence: 0 to 1.\n"
     "- evidence: one short passage copied exactly from the subject or body that supports the "
     "result, at most 300 characters, without ellipses.\n"
-    '- follow_up: judge this email on its own. "new_deadline" if it changes or newly sets a '
-    "deadline for work already under way (for example, moving it to Monday); then also fill "
-    'deadline_text and the deadline fields above. "cancelled" if it withdraws or cancels a '
-    'request, order or meeting. "delivered" if it provides what was asked for or says the '
-    'work is done. Otherwise "none".\n'
-    '- follow_up_evidence: for any follow_up other than "none", one short passage copied '
-    "exactly from the subject or body that supports it, at most 160 characters, without "
-    'ellipses; null for "none".\n'
+    "- events: zero to three distinct changes to existing work stated by this email alone. "
+    "Use [] when none. Exclude quoted history, questions, negation, conditions and ambiguity. "
+    "Each object_text must copy the affected object or identifier exactly from the body. "
+    "Its evidence is an exact short body quote (at most 160 characters) from the same clause. "
+    'Use kind "cancelled" for explicit withdrawal and "delivered" for actual delivery or '
+    "completion. Quote the verb and object together and set all event date fields to null. "
+    'For "new_deadline", quote the due or change wording and the new date together. '
+    "Set that event's own deadline_text, deadline_date, deadline_time and stated_timezone "
+    "as above. Do not reuse a date from another object.\n"
     "- actions: every separate thing the email asks the recipient to do, and anything the "
     "recipient is waiting for someone else to deliver; at most 5; an empty list when there are "
     "none. For each action: title, a short imperative phrase of at most 120 characters in the "
@@ -184,6 +187,20 @@ class ActionWireResult(BaseModel):
     evidence: str
 
 
+class EventWireResult(BaseModel):
+    """All fields required on both providers. Date fields are individually nullable."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["new_deadline", "cancelled", "delivered"]
+    object_text: str
+    evidence: str
+    deadline_text: str | None
+    deadline_date: str | None
+    deadline_time: str | None
+    stated_timezone: str | None
+
+
 class AnalysisWireResult(BaseModel):
     """One result as Groq returns it; strict mode forbids defaults and constraints."""
 
@@ -201,8 +218,14 @@ class AnalysisWireResult(BaseModel):
     confidence: float
     evidence: str
     actions: list[ActionWireResult]  # Python enforces the limits, not the schema.
-    follow_up: Literal["none", "new_deadline", "cancelled", "delivered"]
-    follow_up_evidence: str | None
+    events: list[EventWireResult]
+
+    @field_validator("events")
+    @classmethod
+    def check_event_count(cls, events: list[EventWireResult]) -> list[EventWireResult]:
+        if len(events) > MAX_FOLLOW_UPS:
+            raise ValueError("too many follow-up events")
+        return events
 
 
 class AnalysisWireBatch(BaseModel):
@@ -778,7 +801,10 @@ class GroqProvider:
             await self._sleep(delay_before_call)
         while True:
             self._check_budget()
-            # Reserve and count before the first await, including failed attempts and retries.
+            if schema_name == "AnalysisWireBatch":
+                await before_attempt()
+                self._check_budget()
+            # No await between this reservation and the transport call.
             self._remaining_requests -= 1
             self._requests_sent += 1
             error: ProviderError

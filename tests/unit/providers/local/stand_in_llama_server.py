@@ -43,8 +43,7 @@ def _result(message: dict[str, Any]) -> dict[str, Any]:
         "confidence": 0.5,
         "evidence": str(message["body"])[:24],
         "actions": [],
-        "follow_up": "none",
-        "follow_up_evidence": None,
+        "events": [],
     }
 
 

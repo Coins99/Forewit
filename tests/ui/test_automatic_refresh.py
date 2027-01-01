@@ -1095,3 +1095,22 @@ async def test_the_permission_line_names_the_year_when_it_is_another(
     await finish(window)
     assert panel.auto_line.text() == "Up to 2 messages per run, since Tue Sep 29, 2026"
     window.auto_send_dialog.reject()
+
+
+async def test_partial_displaced_status_is_qualified_and_replaced_on_each_check(
+    window: MainWindow,
+    backend: FakeBackend,
+) -> None:
+    await window.initialize()
+    backend.automatic_result = BriefRunResult(
+        status=BriefStatus.READY_FOR_REVIEW,
+        sync=backend.sync.model_copy(update={"overflow_count": 1, "status": SyncStatus.PARTIAL}),
+    )
+    for _ in range(2):
+        await due(window)
+        text = window.status.text()
+        assert (
+            text.count("Among checked messages, 1 new high-ranked message outside the brief.") == 1
+        )
+        assert "Sync and review" in text and "Nothing new" not in text
+        assert window.review_panel.isHidden()

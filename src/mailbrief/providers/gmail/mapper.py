@@ -1,6 +1,8 @@
 """Map Gmail metadata without traversing or retaining MIME bodies."""
 
+import hashlib
 import html
+import json
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from email.errors import MessageError
@@ -32,6 +34,26 @@ _CATEGORY_LABELS = {
 _LIST_HEADERS = ("list-id", "list-unsubscribe")
 # Precedence values bulk senders use (RFC 3834 asks automatic replies to skip them).
 _BULK_PRECEDENCE = frozenset({"bulk", "list", "junk"})
+
+
+def provider_revision(data: dict[str, object]) -> str | None:
+    """An opaque per-message revision. Never treat a mailbox cursor as this value."""
+    value = data.get("historyId")
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= 512
+        and value.isprintable()
+        and value == value.strip()
+    ):
+        return value
+    return None
+
+
+def label_fingerprint(labels: object) -> str | None:
+    """Compare unordered labels without retaining or disclosing user-defined names."""
+    if not isinstance(labels, list) or not all(isinstance(item, str) and item for item in labels):
+        return None
+    return hashlib.sha256(json.dumps(sorted(set(labels))).encode()).hexdigest()
 
 
 def category(labels: list[str]) -> InboxCategory | None:
@@ -82,6 +104,7 @@ def map_metadata(data: dict[str, object], account: AccountIdentity) -> Normalize
             raise ValueError
         received = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(timestamp))
         labels = data.get("labelIds", [])
+        fingerprint = label_fingerprint(data.get("labelIds"))
         if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
             raise ValueError
         payload = data.get("payload")
@@ -106,6 +129,9 @@ def map_metadata(data: dict[str, object], account: AccountIdentity) -> Normalize
             provider=account.provider,
             provider_account_id=account.provider_account_id,
             provider_message_id=identifier,
+            provider_revision=provider_revision(data),
+            labels_known=fingerprint is not None,
+            label_fingerprint=fingerprint,
             conversation_id=thread,
             internet_message_id=internet_id,
             subject=subject,

@@ -2,13 +2,14 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Final, Self
+from typing import Final, Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from mailbrief.domain.bodies import MAX_ANALYSIS_CHARS
 from mailbrief.domain.common import DomainModel, normalize_utc
 from mailbrief.domain.digests import DailyDigest, DigestCoverage, SyncResult
+from mailbrief.domain.run_stats import RunStats
 
 # The most messages an automatic run may send without asking (ADR 0017).
 AUTO_SEND_LIMIT_MAX: Final = 10
@@ -102,6 +103,8 @@ class BriefRunResult(DomainModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
+    stats: RunStats = RunStats()
+    derivation: Literal["pending", "complete", "failed"] | None = None
     status: BriefStatus
     sync: SyncResult
     digest: DailyDigest | None = None

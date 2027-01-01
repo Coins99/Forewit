@@ -24,7 +24,7 @@ from mailbrief.domain.search import (
     query_terms,
 )
 from mailbrief.ui.deadline_text import day_text, moment_text
-from mailbrief.ui.labels import wrap_label
+from mailbrief.ui.labels import outline_button, wrap_label
 from mailbrief.ui.lists import ActivatingList, clear_list
 from mailbrief.ui.theme import SMALL_PX, current_tokens, ui_font
 from mailbrief.ui.workspace import PAGES
@@ -93,7 +93,7 @@ def hit_text(hit: SearchHit, zone: ZoneInfo, today: date) -> str:
         parts.append(("waiting for others" if hit.waiting else "open") if hit.open else "done")
     elif hit.kind is SearchKind.WRITING and hit.draft_kind is not None:
         parts.append(KIND_NAMES[hit.draft_kind])
-    elif hit.kind is SearchKind.GOOGLE_EVENT and hit.detail:
+    elif hit.kind in (SearchKind.GOOGLE_EVENT, SearchKind.BRIEF) and hit.detail:
         parts.append(hit.detail)
     elif hit.kind is SearchKind.MAIL:
         parts.append(hit.detail if hit.open else f"{hit.detail}, not in the Inbox")
@@ -117,6 +117,7 @@ class CommandPalette(QDialog):
     and ``hit_chosen(hit)`` carry the choice after the palette has closed."""
 
     query_changed = Signal(str)
+    query_invalidated = Signal()
     command_chosen = Signal(str)
     hit_chosen = Signal(object)
 
@@ -135,6 +136,18 @@ class CommandPalette(QDialog):
         self.field.setPlaceholderText("Go to, start or search…")
         self.field.setClearButtonEnabled(True)
         layout.addWidget(self.field)
+        # Keep only the open query's two views. Switching back needs no database read.
+        self._exact: SearchResults | None = None
+        self._expanded: SearchResults | None = None
+        self.related = outline_button("Related saved mail", "relatedSavedMail")
+        self.related.setCheckable(True)
+        self.related.setAutoDefault(False)
+        self.related.setAccessibleDescription(
+            "Include saved mail matching some of the search words after full matches."
+        )
+        self.related.setEnabled(False)
+        self.related.clicked.connect(self._toggle_related)
+        layout.addWidget(self.related, alignment=Qt.AlignmentFlag.AlignLeft)
         self.results = ActivatingList()
         self.results.setObjectName("paletteResults")
         self.results.setAccessibleName("Commands and search results")
@@ -154,6 +167,7 @@ class CommandPalette(QDialog):
 
     def open_fresh(self, zone: ZoneInfo, today: date) -> None:
         """Start again with an empty field, every command listed and the field focused."""
+        self._forget_results()
         self.zone, self.today = zone, today
         self._timer.stop()
         self.field.blockSignals(True)
@@ -168,19 +182,67 @@ class CommandPalette(QDialog):
         dropped."""
         if text != self.field.text():
             return
+        if self.related.isChecked():
+            if self._exact is None:
+                return
+            self._expanded = results
+        else:
+            self._exact = results
+            self.related.setEnabled(results.related_available and len(query_terms(text)) > 1)
+            self.related.setToolTip(
+                ""
+                if results.related_available
+                else "Available for one connected account with up to 10,000 cached messages."
+            )
+        self._display(text, results)
+
+    def _display(self, text: str, results: SearchResults) -> None:
+        item = self.results.currentItem()
+        selected = item.data(_ROLE) if item is not None else None
         self._show(matching_commands(text), results)
+        if selected is not None:
+            for index in self._selectable():
+                if (row := self.results.item(index)) and row.data(_ROLE) == selected:
+                    self.results.setCurrentRow(index)
+                    break
         if not results.hits and not matching_commands(text):
             self.note.setText(NO_MATCHES)
+        elif self.related.isChecked():
+            self.note.setText("Related saved mail includes partial matches after exact matches.")
         elif results.more:
             self.note.setText(f"Showing the first {HITS_PER_KIND} of each kind; add a word.")
         else:
             self.note.setText(HINT)
 
     def show_failure(self, text: str) -> None:
-        if text == self.field.text():
+        if text != self.field.text():
+            return
+        if self.related.isChecked():
+            self.related.setChecked(False)
+            self.note.setText("Could not find related mail. Exact results remain available.")
+        else:
             self.note.setText(FAILED)
 
+    def _toggle_related(self) -> None:
+        self.query_invalidated.emit()
+        self._timer.stop()
+        cached = self._expanded if self.related.isChecked() else self._exact
+        if cached is not None:
+            self._display(self.field.text(), cached)
+        elif self._exact is not None:
+            # The exact rows remain selectable while the optional scan is pending.
+            self.note.setText("Looking for related saved mail. Exact results remain available.")
+            self._timer.start()
+        self.field.setFocus()
+
+    def _forget_results(self) -> None:
+        self.query_invalidated.emit()
+        self._exact = self._expanded = None
+        self.related.setChecked(False)
+        self.related.setEnabled(False)
+
     def _typed(self, text: str) -> None:
+        self._forget_results()
         self._show(matching_commands(text), None)
         if query_terms(text):
             self.note.setText(SEARCHING)
@@ -197,6 +259,7 @@ class CommandPalette(QDialog):
         """However it closes (Esc, a choice, the window quitting), a search still waiting
         for typing to pause never starts."""
         self._timer.stop()
+        self._forget_results()
         super().hideEvent(event)
 
     def _show(self, commands: tuple[Command, ...], results: SearchResults | None) -> None:

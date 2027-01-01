@@ -11,6 +11,7 @@ from typing import Final, Protocol
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.config import Settings
+from mailbrief.domain import run_stats
 from mailbrief.domain.analysis import AIUsage
 from mailbrief.domain.briefs import (
     AnalysisOutcome,
@@ -36,6 +37,7 @@ from mailbrief.services.analysis import (
 )
 from mailbrief.services.application import ApplicationService
 from mailbrief.services.bodies import BodyService
+from mailbrief.services.brief_permission import BriefPermission
 from mailbrief.services.calendar import day_window, local_day_window, resolve_timezone
 from mailbrief.services.consent import (
     LOCAL_CONSENT_PROVIDER,
@@ -43,7 +45,7 @@ from mailbrief.services.consent import (
     local_disclosure_lines,
 )
 from mailbrief.services.digest import IN_BRIEF, DigestService
-from mailbrief.services.history import BriefDateError, check_brief_date
+from mailbrief.services.history import BriefDateError, check_brief_date, refresh_derivation
 from mailbrief.services.preferences import PreferencesService
 from mailbrief.services.proposals import ProposalService
 from mailbrief.services.ranking import MAX_SHORTLIST_SIZE
@@ -51,11 +53,9 @@ from mailbrief.services.ranking import ShortlistGate as ShortlistGate
 from mailbrief.services.threads import ThreadService
 from mailbrief.storage.repositories import (
     AccountRepository,
-    ConsentRepository,
     MessageRepository,
     SyncRunRepository,
 )
-from mailbrief.storage.tables import AccountTable
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +196,7 @@ class BriefService:
         clock: Callable[[], datetime] = utc_now,
         proposals: ProposalService | None = None,
         preferences: OwnerPreferences | None = None,
+        early_reuse: bool = True,
     ) -> None:
         self._session = session
         self._application = application
@@ -204,10 +205,11 @@ class BriefService:
         self._digests = digests
         self._consent_gate = consent_gate
         self._clock = clock
-        self._consents = ConsentRepository(session)
         self._proposals = proposals or ProposalService(session, clock=clock)
         self._preferences = preferences
+        self._early_reuse = early_reuse
 
+    @run_stats.measured
     async def generate(
         self,
         *,
@@ -260,9 +262,14 @@ class BriefService:
             raise ValueError("An automatic run has no review.")
         now = self._clock()
         local = self._analysis.provider_name == LOCAL_CONSENT_PROVIDER
+        settings = await PreferencesService(self._session).get()
+        if (self._preferences is not None and self._preferences.revision != settings.revision) or (
+            not local and settings.analysis_mode is AnalysisMode.LOCAL
+        ):
+            raise ConfigurationError("Analysis settings changed. Retry with the current settings.")
         local_preferences: OwnerPreferences | None = None
         if local:
-            local_preferences = await PreferencesService(self._session).get()
+            local_preferences = settings
             if local_preferences.analysis_mode is not AnalysisMode.LOCAL or (
                 self._preferences is not None
                 and self._preferences.revision != local_preferences.revision
@@ -284,25 +291,21 @@ class BriefService:
         window = day_window(local_date or today, zone)
         account = await self._application.get_or_restore_account()
 
-        async def locally_allowed() -> bool:
-            # The watcher can be cancelled while a query is in flight. Give it
-            # its own short-lived transaction so it cannot invalidate the run's
-            # session or keep reading an old permission snapshot.
-            async with AsyncSession(bind=self._session.bind) as permission_session:
-                current = await PreferencesService(permission_session).get()
-                return (
-                    local_preferences is not None
-                    and current.analysis_mode is AnalysisMode.LOCAL
-                    and current.revision == local_preferences.revision
-                    and await ConsentRepository(permission_session).get_active(
-                        account.id, LOCAL_CONSENT_PROVIDER, LOCAL_DISCLOSURE_VERSION
-                    )
-                    is not None
-                )
-
+        permission = await BriefPermission.capture(
+            self._session,
+            self._application.provider,
+            account,
+            self._analysis.provider_name,
+            LOCAL_DISCLOSURE_VERSION if local else CONSENT_DISCLOSURE_VERSION,
+            settings,
+            cancel,
+        )
+        excluded_senders = tuple(dict.fromkeys((*excluded_senders, *settings.excluded_senders)))
         # Runs through a day are cumulative: the day's saved brief is carried forward.
         carried, carried_outside = await self._digests.carried(account.id, window.local_date)
         sync, shortlist = await self._application.prepare_daily_shortlist(
+            pinned_account=account,
+            resume_policy=self._analysis.cache_policy,
             tz_key=window.timezone_name,
             now_utc=now,
             include_ids=include_ids,
@@ -331,7 +334,10 @@ class BriefService:
             if local_preferences is None or current.revision != local_preferences.revision:
                 return BriefRunResult(status=BriefStatus.CANCELLED, sync=sync)
         new = sum(item.message.provider_message_id not in carried for item in shortlist)
-        if local and not await locally_allowed():
+        run_stats.record("shortlisted", len(shortlist))
+        if not await permission.allowed():
+            return BriefRunResult(status=BriefStatus.CANCELLED, sync=sync)
+        if local and not permission.grant.active:
             if automatic or not shortlist:
                 return BriefRunResult(status=BriefStatus.READY_FOR_REVIEW, sync=sync, ready=new)
             preview = TransmissionPreview(
@@ -347,34 +353,34 @@ class BriefService:
             )
             if not await self._consent_gate.confirm(preview):
                 return BriefRunResult(status=BriefStatus.CONSENT_DECLINED, sync=sync)
-            await self._consents.grant(
-                account.id, LOCAL_CONSENT_PROVIDER, LOCAL_DISCLOSURE_VERSION, now
-            )
-            await self._session.commit()
-        send_limit = (
-            shortlist_limit
-            if local
-            else await self._auto_send_limit(account.id)
-            if automatic
-            else 0
-        )
+            if not await permission.activate(now):
+                return BriefRunResult(status=BriefStatus.CANCELLED, sync=sync)
+        send_limit = shortlist_limit if local else permission.grant.limit if automatic else 0
         if automatic and (send_limit == 0 or (new == 0 and not local)):
             # Nothing may be sent, or nothing is new: report, and leave the saved brief.
             logger.info("Automatic run: %d new messages ready, nothing sent", new)
             return BriefRunResult(status=BriefStatus.READY_FOR_REVIEW, sync=sync, ready=new)
+        basis = await self._proposals.capture(account, [i.message for i in shortlist])
+        fast = await self._analysis.preflight(
+            account.id,
+            shortlist,
+            window.timezone_name,
+            self._bodies.limit,
+            enabled=self._early_reuse,
+        )
+        unresolved = [i for i in shortlist if i.message.provider_message_id not in fast]
         try:
-            if local:
-                prepared = await self._bodies.prepare(
-                    shortlist, allowed=locally_allowed, cancel=cancel
-                )
-            else:
-                prepared = await self._bodies.prepare(shortlist)
+            prepared = await self._bodies.prepare(
+                unresolved, allowed=permission.allowed, cancel=cancel
+            )
         except OperationStopped:
             return BriefRunResult(status=BriefStatus.CANCELLED, sync=sync)
         plan = await self._analysis.plan(
             account_id=account.id,
             shortlist=shortlist,
             bodies=prepared,
+            preflight=fast,
+            body_limit=self._bodies.limit,
             timezone_name=window.timezone_name,
         )
         if cancel is not None and cancel.is_set():
@@ -401,10 +407,15 @@ class BriefService:
                     unrefreshed=len(stale),
                 )
 
+        permission.bind(
+            tuple(i.request for i in plan.to_send if i.request is not None),
+            min(shortlist_limit, send_limit) if automatic else shortlist_limit,
+        )
+
         async def publish_ready() -> None:
             if progress is None or (cancel is not None and cancel.is_set()):
                 return
-            if not await locally_allowed():
+            if not await permission.allowed():
                 return
             preview = await self._digests.preview(
                 account_email=account.email_address,
@@ -413,7 +424,8 @@ class BriefService:
                 messages=plan.messages,
                 outside_ids=sync.outside_ids,
             )
-            if preview is not None and await locally_allowed():
+            if preview is not None and await permission.allowed():
+                run_stats.first_result()
                 pending = len(plan.to_send)
                 emit_progress(
                     progress,
@@ -436,13 +448,10 @@ class BriefService:
             run = self._analysis.fail_unsent(plan, LOCAL_AI_NOT_READY if local else KEY_MISSING)
         else:
             # An automatic run never asks: its permission is the owner's answer (ADR 0017).
-            if (
-                not local
-                and not automatic
-                and plan.to_send
-                and not await self._consented(account.id, plan, now)
-            ):
-                return BriefRunResult(status=BriefStatus.CONSENT_DECLINED, sync=sync)
+            if not local and not automatic and plan.to_send:
+                stop = await self._consented(plan, now, permission)
+                if stop is not None:
+                    return BriefRunResult(status=stop, sync=sync)
 
             def local_progress(update: SyncProgress) -> None:
                 completed = sum(item.outcome in IN_BRIEF for item in plan.messages)
@@ -458,7 +467,8 @@ class BriefService:
                 plan,
                 cancel=cancel,
                 progress=local_progress if local else progress,
-                allowed=locally_allowed if local else None,
+                allowed=permission.allowed,
+                accepts=permission.accepts if plan.to_send else None,
                 result_ready=publish_ready if local else None,
             )
             if run.cancelled:
@@ -467,7 +477,7 @@ class BriefService:
                 )
 
         if local:
-            if not await locally_allowed():
+            if not await permission.allowed():
                 return BriefRunResult(
                     status=BriefStatus.CANCELLED, sync=sync, ai_calls=run.requests_sent
                 )
@@ -497,15 +507,33 @@ class BriefService:
                 unrefreshed=len(lost),
             )
         emit_progress(progress, SyncProgress(stage=SyncStage.ASSEMBLING))
-        digest = await self._digests.save(
-            account_id=account.id,
-            account_email=account.email_address,
-            window=window,
-            messages=run.messages,
-            coverage=coverage,
-            outside_ids=sync.outside_ids,
-        )
+        if not await permission.allowed():
+            return BriefRunResult(
+                status=BriefStatus.CANCELLED, sync=sync, ai_calls=run.requests_sent
+            )
+        # Only an explicit first-use grant may amend the pre-inference snapshot.
+        if permission.first_grant is not None:
+            grant_id, epoch = permission.first_grant
+            basis = basis.model_copy(update={"grants": {**basis.grants, str(grant_id): epoch}})
+        try:
+            await self._analysis.certify_reused(plan)
+            digest = await self._digests.save(
+                account_id=account.id,
+                account_email=account.email_address,
+                window=window,
+                messages=run.messages,
+                coverage=coverage,
+                outside_ids=sync.outside_ids,
+                basis=basis,
+                allowed=permission.allowed,
+            )
+        except OperationStopped:
+            await self._session.rollback()
+            return BriefRunResult(
+                status=BriefStatus.CANCELLED, sync=sync, ai_calls=run.requests_sent
+            )
         if digest is None:
+            await self._session.rollback()
             if coverage.shortlisted == 0 and sync.status is not SyncStatus.COMPLETE:
                 # Nothing was selected: the sync stopped early and left nothing to brief, so
                 # its code says why, not the AI's (C5-5).
@@ -527,6 +555,23 @@ class BriefService:
                 provider_detail=run.provider_detail,
                 deferred=coverage.deferred,
             )
+        created = 0
+        failed = False
+        if digest.items:
+            try:
+                if not await permission.allowed():
+                    raise OperationStopped
+                created = await self._proposals.retry(
+                    account, window.local_date, generation=basis.generation
+                )
+                digest = await refresh_derivation(
+                    self._session, digest, account.id, basis.generation
+                )
+            except Exception as exc:
+                await self._session.rollback()
+                logger.warning("Follow-up proposals failed: %s", type(exc).__name__)
+                run_stats.record("proposal_failures")
+                failed = True
         return BriefRunResult(
             status=BriefStatus.SAVED,
             sync=sync,
@@ -535,30 +580,16 @@ class BriefService:
             error_code=run.error_code,
             ai_calls=run.requests_sent,
             provider_detail=run.provider_detail,
-            proposals_created=await self._derive(account, run, window.timezone_name),
+            proposals_created=created,
+            derivation="failed" if failed else "complete",
             deferred=coverage.deferred,
         )
 
-    async def _auto_send_limit(self, account_id: int) -> int:
-        """How many messages an automatic run may send without asking: the permission on the
-        active consent for the current disclosure version, 0 when there is none."""
-        consent = await self._consents.get_active(
-            account_id, self._analysis.provider_name, CONSENT_DISCLOSURE_VERSION
-        )
-        return 0 if consent is None else consent.auto_send_limit
-
-    async def _derive(self, account: AccountTable, run: AnalysisRun, timezone_name: str) -> int:
-        """Proposals from the saved brief's analyses; a failure is logged by type only."""
-        try:
-            return await self._proposals.derive(account, run.messages, timezone_name)
-        except Exception as exc:
-            logger.warning("Follow-up proposals failed: %s", type(exc).__name__)
-            return 0
-
-    async def _consented(self, account_id: int, plan: AnalysisPlan, now: datetime) -> bool:
+    async def _consented(
+        self, plan: AnalysisPlan, now: datetime, permission: BriefPermission
+    ) -> BriefStatus | None:
         """Ask the gate; record first-use consent before any provider call."""
         provider = self._analysis.provider_name
-        active = await self._consents.get_active(account_id, provider, CONSENT_DISCLOSURE_VERSION)
         to_send = plan.to_send
         preview = TransmissionPreview(
             provider_name=provider,
@@ -568,17 +599,18 @@ class BriefService:
                 item.request is not None and item.request.body_truncated for item in to_send
             ),
             reused_count=sum(item.outcome is AnalysisOutcome.REUSED for item in plan.messages),
-            first_use=active is None,
+            first_use=not permission.grant.active,
             body_character_limit=self._bodies.limit,
             privacy_notice=self._analysis.privacy_notice,
         )
         if not await self._consent_gate.confirm(preview):
             logger.info("AI consent declined for %d messages", preview.message_count)
-            return False
+            return BriefStatus.CONSENT_DECLINED
         if preview.first_use:
-            await self._consents.grant(account_id, provider, CONSENT_DISCLOSURE_VERSION, now)
-            await self._session.commit()
-        return True
+            valid = await permission.activate(now)
+        else:
+            valid = await permission.allowed()
+        return None if valid else BriefStatus.CANCELLED
 
     def _coverage(self, sync: SyncResult, shortlisted: int, run: AnalysisRun) -> DigestCoverage:
         counts = Counter(item.outcome for item in run.messages)
@@ -634,4 +666,5 @@ def compose_brief(
         consent_gate=consent_gate,
         clock=clock,
         preferences=preferences,
+        early_reuse=settings.ai_early_reuse,
     )

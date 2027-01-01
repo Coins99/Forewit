@@ -7,12 +7,15 @@ and Gmail's preview snippet; bodies are never stored, so never searched). Nothin
 anywhere or written.
 The query is the owner's text: logs carry only counts.
 
-Every word must appear somewhere in a record. Queries are parameterized LIKE patterns with
+Ordinary search matches every word. An explicit request for related saved mail appends
+partial matches after exact ones, using the same projection and account scope.
+Queries are parameterized LIKE patterns with
 the wildcards escaped, bounded to HITS_PER_KIND hits per kind (plus one, to know there are
 more), so the work stays small without a full-text index.
 """
 
 import logging
+import string
 from collections.abc import Sequence
 from typing import Any, Final
 
@@ -30,6 +33,7 @@ from mailbrief.domain.search import (
     SearchResults,
     query_terms,
 )
+from mailbrief.storage.repositories import AccountRepository
 from mailbrief.storage.tables import (
     AccountTable,
     ActionStepTable,
@@ -67,14 +71,91 @@ def _every_term(terms: Sequence[str], columns: Sequence[_Text]) -> ColumnElement
     return and_(*(or_(*(_contains(column, term) for column in columns)) for term in terms))
 
 
+_ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_BRIEF_COLUMNS: Final = (
+    AnalysisTable.summary,
+    AnalysisTable.action_text,
+    MessageTable.subject,
+    MessageTable.sender_address,
+    MessageTable.body_preview,
+)
+_MAIL_COLUMNS: Final = (
+    MessageTable.subject,
+    MessageTable.sender_name,
+    MessageTable.sender_address,
+    MessageTable.body_preview,
+)
+
+
+async def search_account(
+    session: AsyncSession,
+    email: str,
+    provider_account_id: str | None = None,
+) -> AccountTable | None:
+    """Gmail currently uses the address as identity. Never merge ambiguous cache rows."""
+    account = await AccountRepository(session).get_by_provider_identity(
+        ProviderKind.GMAIL, provider_account_id or email
+    )
+    if account is None or account.email_address != email:
+        return None
+    other = await session.scalar(
+        select(AccountTable.id)
+        .where(
+            AccountTable.provider == ProviderKind.GMAIL.value,
+            AccountTable.email_address == email,
+            AccountTable.id != account.id,
+        )
+        .limit(1)
+    )
+    return account if other is None else None
+
+
+def _excerpt(fields: Sequence[str | None], terms: Sequence[str]) -> tuple[int, str]:
+    """Count distinct terms across the item. Show its best field near the first match."""
+    seen: set[str] = set()
+    best, offset, excerpt = 0, 0, ""
+    for value in fields:
+        if not value:
+            continue
+        text = " ".join(value.split())
+        # SQLite LIKE is insensitive only to ASCII case. Avoid Unicode casefold here.
+        folded = text.translate(_ASCII_LOWER)
+        found = {term: pos for term in terms if (pos := folded.find(term)) >= 0}
+        seen.update(found)
+        if len(found) > best:
+            best, excerpt, offset = len(found), text, min(found.values())
+    if not seen:
+        return 0, "Saved mail metadata"
+    prefix = "Across multiple messages: " if len(seen) < len(terms) else ""
+    if len(excerpt) + len(prefix) > 240 and offset > 30:
+        excerpt = "\u2026" + excerpt[offset - 30 :]
+    return len(seen), (prefix + excerpt)[:240]
+
+
+def _term_count(terms: Sequence[str], columns: Sequence[_Text]) -> ColumnElement[int]:
+    """One point per word, regardless of how many columns matched it."""
+    scores = [
+        case((or_(*(col.like(like_pattern(term), escape=_ESCAPE) for col in columns)), 1), else_=0)
+        for term in terms
+    ]
+    return sum(scores[1:], scores[0])
+
+
 class SearchService:
-    """Reads only; one query per kind."""
+    """Read-only local search with one extra bounded projection for brief excerpts."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
     async def search(
-        self, text: str, *, account_email: str | None = None, limit: int = HITS_PER_KIND
+        self,
+        text: str,
+        *,
+        account_email: str | None = None,
+        provider_account_id: str | None = None,
+        related: bool = False,
+        related_row_limit: int | None = None,
+        limit: int = HITS_PER_KIND,
     ) -> SearchResults:
         """What matches ``text`` (see query_terms): at most ``limit`` hits of each kind, in
         SearchKind's order. Mail is searched only for ``account_email``'s cached Gmail
@@ -84,6 +165,26 @@ class SearchService:
         terms = query_terms(text)
         if not terms:
             return SearchResults()
+        account = (
+            await search_account(self._session, account_email, provider_account_id)
+            if account_email
+            else None
+        )
+        # A bounded index probe avoids a full COUNT. Keep the ordinary search and
+        # excerpt path when a mailbox exceeds the measured interactive range.
+        available = True
+        if related_row_limit is not None and len(terms) > 1:
+            available = (
+                account is not None
+                and await self._session.scalar(
+                    select(MessageTable.id)
+                    .where(MessageTable.account_id == account.id)
+                    .offset(related_row_limit)
+                    .limit(1)
+                )
+                is None
+            )
+        related = related and available
         hits: list[SearchHit] = []
         more: set[SearchKind] = set()
         found = {
@@ -92,19 +193,17 @@ class SearchService:
             SearchKind.EVENT: await self._events(terms, limit + 1),
             SearchKind.GOOGLE_EVENT: await self._google(terms, limit + 1),
             SearchKind.MAIL: (
-                await self._mail(terms, account_email, limit + 1) if account_email else []
+                await self._mail(terms, account, limit + 1, related=related) if account else []
             ),
             SearchKind.PROJECT: await self._projects(terms, limit + 1),
-            SearchKind.BRIEF: await self._briefs(terms, account_email, limit + 1)
-            if account_email
-            else [],
+            SearchKind.BRIEF: await self._briefs(terms, account, limit + 1) if account else [],
         }
         for kind, kind_hits in found.items():
             if len(kind_hits) > limit:
                 more.add(kind)
             hits.extend(kind_hits[:limit])
         logger.info("Search of %d words found %d records", len(terms), len(hits))
-        return SearchResults(hits=tuple(hits), more=frozenset(more))
+        return SearchResults(hits=tuple(hits), more=frozenset(more), related_available=available)
 
     async def _projects(self, terms: Sequence[str], limit: int) -> list[SearchHit]:
         rows = await self._session.scalars(
@@ -124,63 +223,66 @@ class SearchService:
             for row in rows
         ]
 
-    async def _briefs(self, terms: Sequence[str], email: str, limit: int) -> list[SearchHit]:
-        # Each term can occur in a different saved item of the same daily brief.
+    async def _briefs(
+        self, terms: Sequence[str], account: AccountTable, limit: int
+    ) -> list[SearchHit]:
+        # Every term must match the brief. They may occur in different items.
+        items = (
+            select(DigestItemTable.digest_id)
+            .join(MessageTable, DigestItemTable.message_id == MessageTable.id)
+            .outerjoin(
+                AnalysisTable,
+                and_(
+                    DigestItemTable.analysis_id == AnalysisTable.id,
+                    AnalysisTable.message_id == MessageTable.id,
+                ),
+            )
+            .where(MessageTable.account_id == account.id)
+        )
         matches = and_(
             *(
-                select(DigestItemTable.digest_id)
-                .outerjoin(AnalysisTable, DigestItemTable.analysis_id == AnalysisTable.id)
-                .join(MessageTable, DigestItemTable.message_id == MessageTable.id)
-                .where(
+                items.where(
                     DigestItemTable.digest_id == DigestTable.id,
-                    or_(
-                        *(
-                            _contains(column, term)
-                            for column in (
-                                AnalysisTable.summary,
-                                AnalysisTable.action_text,
-                                MessageTable.subject,
-                                MessageTable.sender_address,
-                                MessageTable.body_preview,
-                            )
-                        )
-                    ),
-                )
-                .exists()
+                    or_(*(_contains(column, term) for column in _BRIEF_COLUMNS)),
+                ).exists()
                 for term in terms
             )
         )
-        rows = await self._session.scalars(
-            select(DigestTable)
-            .join(AccountTable, DigestTable.account_id == AccountTable.id)
-            .where(
-                AccountTable.email_address == email,
-                AccountTable.provider == ProviderKind.GMAIL.value,
-                matches,
+        rows = (
+            await self._session.scalars(
+                select(DigestTable)
+                .where(DigestTable.account_id == account.id, matches)
+                .order_by(DigestTable.local_date.desc(), DigestTable.id.desc())
+                .limit(limit)
             )
-            .order_by(DigestTable.local_date.desc(), DigestTable.id.desc())
-            .limit(limit)
+        ).all()
+        if not rows:
+            return []
+        # Only items of the bounded result set. First position wins score ties.
+        candidates = await self._session.execute(
+            items.add_columns(*_BRIEF_COLUMNS)
+            .where(DigestItemTable.digest_id.in_([row.id for row in rows]))
+            .order_by(DigestItemTable.digest_id, DigestItemTable.position)
         )
-        hits = []
-        for row in rows:
-            excerpt = await self._session.scalar(
-                select(AnalysisTable.summary)
-                .join(DigestItemTable, DigestItemTable.analysis_id == AnalysisTable.id)
-                .where(DigestItemTable.digest_id == row.id)
-                .order_by(DigestItemTable.position)
-                .limit(1)
+        folded = tuple(term.translate(_ASCII_LOWER) for term in terms)
+        excerpts: dict[int, tuple[int, str]] = {}
+        for candidate in candidates:
+            key = candidate[0]
+            score, detail = _excerpt(candidate[1:], folded)
+            if key not in excerpts or score > excerpts[key][0]:
+                excerpts[key] = (score, detail)
+        return [
+            SearchHit(
+                kind=SearchKind.BRIEF,
+                title=f"Saved brief \u00b7 {row.local_date.isoformat()}",
+                day=row.local_date,
+                account_email=account.email_address,
+                provider_account_id=account.provider_account_id,
+                when=row.generated_at_utc,
+                detail=excerpts.get(row.id, (0, "Saved mail metadata"))[1],
             )
-            hits.append(
-                SearchHit(
-                    kind=SearchKind.BRIEF,
-                    title=f"Saved brief · {row.local_date.isoformat()}",
-                    day=row.local_date,
-                    account_email=email,
-                    when=row.generated_at_utc,
-                    detail=(excerpt or "Saved mail metadata")[:240],
-                )
-            )
-        return hits
+            for row in rows
+        ]
 
     async def _actions(self, terms: Sequence[str], limit: int) -> list[SearchHit]:
         """Live actions, open ones first, then the most recently changed. A skipped occurrence
@@ -303,33 +405,51 @@ class SearchService:
             for event, calendar_id, name in rows
         ]
 
-    async def _mail(self, terms: Sequence[str], account_email: str, limit: int) -> list[SearchHit]:
-        """The account's cached mail metadata, the newest first."""
-        rows = await self._session.scalars(
-            select(MessageTable)
-            .join(AccountTable, AccountTable.id == MessageTable.account_id)
-            .where(
-                AccountTable.provider == ProviderKind.GMAIL.value,
-                AccountTable.email_address == account_email,
-                _every_term(
-                    terms,
-                    (
-                        MessageTable.subject,
-                        MessageTable.sender_name,
-                        MessageTable.sender_address,
-                        MessageTable.body_preview,
-                    ),
-                ),
+    async def _mail(
+        self,
+        terms: Sequence[str],
+        account: AccountTable,
+        limit: int,
+        *,
+        related: bool,
+    ) -> list[SearchHit]:
+        """The current account's metadata, exact hits first in their original order."""
+        newest = (MessageTable.received_at_utc.desc(), MessageTable.id.desc())
+        scope = MessageTable.account_id == account.id
+        if related and len(terms) > 1:
+            # Score each scoped row once. Only partials get the subject/name tie-break.
+            ranked = (
+                select(
+                    MessageTable.id,
+                    _term_count(terms, _MAIL_COLUMNS).label("total"),
+                    _term_count(terms, _MAIL_COLUMNS[:2]).label("strong"),
+                )
+                .where(scope)
+                .cte("ranked")
+                .prefix_with("MATERIALIZED")
             )
-            .order_by(MessageTable.received_at_utc.desc(), MessageTable.id.desc())
-            .limit(limit)
-        )
+            boost = case((ranked.c.total < len(terms), ranked.c.strong), else_=0)
+            query = (
+                select(MessageTable)
+                .join(ranked, ranked.c.id == MessageTable.id)
+                .where(ranked.c.total > 0)
+                .order_by(ranked.c.total.desc(), boost.desc(), *newest)
+            )
+        else:
+            query = (
+                select(MessageTable)
+                .where(scope, _every_term(terms, _MAIL_COLUMNS))
+                .order_by(*newest)
+            )
+        rows = await self._session.scalars(query.limit(limit))
         return [
             SearchHit(
                 kind=SearchKind.MAIL,
                 title=row.subject or "(no subject)",
                 detail=row.sender_name or row.sender_address,
                 message_id=row.provider_message_id,
+                account_email=account.email_address,
+                provider_account_id=account.provider_account_id,
                 web_link=row.web_link,
                 when=row.received_at_utc,
                 open=row.is_in_inbox,

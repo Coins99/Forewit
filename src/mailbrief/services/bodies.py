@@ -13,7 +13,11 @@ from mailbrief.domain.bodies import (
 )
 from mailbrief.domain.messages import RankedMessage
 from mailbrief.infra.tasks import gather_or_cancel, guarded
-from mailbrief.ports.errors import MessageUnavailableError, ProviderResponseError
+from mailbrief.ports.errors import (
+    MessageDiscardedError,
+    MessageUnavailableError,
+    ProviderResponseError,
+)
 from mailbrief.text.prepare import (
     looks_like_forward,
     normalize_text,
@@ -46,6 +50,12 @@ def prepare_body(
         status = BodyStatus.EMPTY
     return PreparedBody(
         provider_message_id=body.provider_message_id,
+        provider_revision=body.provider_revision,
+        labels_known=body.labels_known,
+        label_fingerprint=body.label_fingerprint,
+        extraction_complete=bool(bounded)
+        and not body.extraction_truncated
+        and not body.unreadable_parts,
         status=status,
         text=bounded,
         source=body.source if bounded else BodySource.NONE,
@@ -111,8 +121,18 @@ class BodyService:
                     allowed=allowed,
                     cancel=cancel,
                 )
-            except MessageUnavailableError:
-                return PreparedBody(provider_message_id=message_id, status=BodyStatus.UNAVAILABLE)
+            except MessageUnavailableError as exc:
+                return PreparedBody(
+                    provider_message_id=message_id,
+                    status=BodyStatus.UNAVAILABLE,
+                    discarded=isinstance(exc, MessageDiscardedError)
+                    and exc.account_id == item.message.provider_account_id,
+                )
             except ProviderResponseError:
                 return PreparedBody(provider_message_id=message_id, status=BodyStatus.FAILED)
+        if body.provider_message_id != message_id or (
+            body.provider_account_id is not None
+            and body.provider_account_id != item.message.provider_account_id
+        ):
+            return PreparedBody(provider_message_id=message_id, status=BodyStatus.FAILED)
         return prepare_body(body, subject=item.message.subject, limit=self._limit)

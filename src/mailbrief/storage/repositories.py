@@ -42,6 +42,8 @@ from mailbrief.domain.messages import (
 )
 from mailbrief.storage.actions import suggestion_from_row, suggestion_views
 from mailbrief.storage.database import MAX_SQLITE_BATCH_SIZE, sorted_batches
+from mailbrief.storage.follow_ups import pack_events, unpack_events
+from mailbrief.storage.proposals import ProposalRepository
 from mailbrief.storage.tables import (
     AccountTable,
     ActionSourceTable,
@@ -56,6 +58,7 @@ from mailbrief.storage.tables import (
     SyncRunTable,
     deadline_columns,
 )
+from mailbrief.storage.thread_state import content_key, discard, observe
 from mailbrief.text.prepare import clean_generated_text, truncate_at_boundary
 
 _NO_SUMMARY = "No summary available"
@@ -194,6 +197,10 @@ class MessageRepository:
             deduped[m.provider_message_id] = m
         unique_messages = list(deduped.values())
 
+        previous = {
+            row.provider_message_id: content_key(row)
+            for row in await self.get_by_provider_ids(account_id, deduped)
+        }
         saved_rows: list[MessageTable] = []
         synced = utc_now()
         for batch in batched(unique_messages, MAX_SQLITE_BATCH_SIZE, strict=False):
@@ -260,7 +267,19 @@ class MessageRepository:
             result = await self._session.scalars(stmt)
             saved_rows.extend(result.all())
 
+        await observe(self._session, account_id, saved_rows, previous)
         return saved_rows
+
+    async def confirm_discard(self, account_id: int, provider_message_ids: Iterable[str]) -> int:
+        """Invalidate supporting snapshots and forget confirmed removals in one transaction."""
+        keys = set(provider_message_ids)
+        if not keys:
+            return 0
+        await discard(self._session, account_id, keys)
+        rows = await self.get_by_provider_ids(account_id, keys)
+        for row in rows:
+            await self._session.delete(row)
+        return len(rows)
 
     async def save_rankings(
         self,
@@ -638,6 +657,7 @@ class AnalysisRepository:
         prompt_version: str,
         schema_version: str,
         analysis: MessageAnalysis,
+        verification: str | None = None,
     ) -> AnalysisTable:
         """Idempotently insert or update a structured analysis result and its suggestions.
 
@@ -652,6 +672,7 @@ class AnalysisRepository:
         base_stmt = sqlite_insert(AnalysisTable).values(
             message_id=message_id,
             input_hash=input_hash,
+            verification=verification,
             provider=provider,
             model=model,
             prompt_version=prompt_version,
@@ -664,8 +685,9 @@ class AnalysisRepository:
             confidence=analysis.confidence,
             evidence=analysis.evidence,
             analyzed_at_utc=utc_now(),
-            follow_up_kind=analysis.follow_up.value,
-            follow_up_evidence=analysis.follow_up_evidence,
+            events_json=pack_events(analysis),
+            follow_up_kind=FollowUpKind.NONE.value if analysis.events else analysis.follow_up.value,
+            follow_up_evidence=None if analysis.events else analysis.follow_up_evidence,
         )
         stmt = base_stmt.on_conflict_do_update(
             index_elements=[
@@ -677,6 +699,9 @@ class AnalysisRepository:
                 "schema_version",
             ],
             set_={
+                "output_version": AnalysisTable.output_version + 1,
+                "verification": base_stmt.excluded.verification,
+                "events_json": base_stmt.excluded.events_json,
                 "category": base_stmt.excluded.category,
                 "summary": base_stmt.excluded.summary,
                 "action_required": base_stmt.excluded.action_required,
@@ -693,8 +718,23 @@ class AnalysisRepository:
                 "follow_up_evidence": base_stmt.excluded.follow_up_evidence,
             },
         ).returning(AnalysisTable)
-        result_table = await self._session.scalar(stmt)
+        result_table = await self._session.scalar(stmt.execution_options(populate_existing=True))
         assert result_table is not None
+        # A new hash can leave the previous analysis row intact. Invalidate its
+        # pending job even if this run stops before it can save another digest.
+        await self._session.execute(
+            update(MessageTable)
+            .where(MessageTable.id == message_id)
+            .values(
+                latest_analysis_id=result_table.id,
+                proposal_generation=None,
+                selection_revision=MessageTable.selection_revision + 1,
+                follow_up_ambiguous=False,
+            )
+        )
+        await ProposalRepository(self._session).reconcile_outputs(
+            {message_id: (result_table.id, result_table.output_version, analysis)}
+        )
         await self._session.execute(
             delete(ActionSuggestionTable).where(
                 ActionSuggestionTable.analysis_id == result_table.id
@@ -747,7 +787,7 @@ class AnalysisRepository:
             AnalysisTable.prompt_version == prompt_version,
             AnalysisTable.schema_version == schema_version,
         )
-        result = await self._session.scalars(stmt)
+        result = await self._session.scalars(stmt.execution_options(populate_existing=True))
         return result.first()
 
     async def get_by_message_id(self, message_id: int) -> list[AnalysisTable]:
@@ -757,7 +797,7 @@ class AnalysisRepository:
             .where(AnalysisTable.message_id == message_id)
             .order_by(AnalysisTable.analyzed_at_utc.desc())
         )
-        result = await self._session.scalars(stmt)
+        result = await self._session.scalars(stmt.execution_options(populate_existing=True))
         return list(result.all())
 
     async def get_suggestions(self, analysis_id: int) -> list[ActionSuggestionTable]:
@@ -767,7 +807,7 @@ class AnalysisRepository:
             .where(ActionSuggestionTable.analysis_id == analysis_id)
             .order_by(ActionSuggestionTable.position.asc())
         )
-        result = await self._session.scalars(stmt)
+        result = await self._session.scalars(stmt.execution_options(populate_existing=True))
         return list(result.all())
 
     @staticmethod
@@ -794,7 +834,11 @@ class AnalysisRepository:
             if deadline_text is not None:
                 precision = DeadlinePrecision.UNRESOLVED
             deadline_date = deadline_at_utc = deadline_timezone = None
+        events, review, scalar, held = unpack_events(row.events_json, row.evidence)
         return MessageAnalysis(
+            events=events,
+            review_reason=review,
+            held_references=held,
             message_key=message_key,
             category=AnalysisCategory(row.category),
             summary=row.summary,
@@ -809,9 +853,10 @@ class AnalysisRepository:
             # Quotes stored before they were cleaned on the way in are cleaned here.
             evidence=clean_generated_text(row.evidence),
             suggestions=tuple(suggestion_from_row(item) for item in suggestions),
-            follow_up=FollowUpKind(row.follow_up_kind),
-            follow_up_evidence=row.follow_up_evidence
-            and clean_generated_text(row.follow_up_evidence),
+            follow_up=events[0].kind if scalar else FollowUpKind(row.follow_up_kind),
+            follow_up_evidence=events[0].evidence
+            if scalar
+            else (row.follow_up_evidence and clean_generated_text(row.follow_up_evidence)),
         )
 
 
@@ -923,6 +968,9 @@ class DigestRepository:
                 index_elements=["account_id", "local_date"],
                 set_={
                     "timezone_name": base_stmt.excluded.timezone_name,
+                    "generation": None,
+                    "derivation_state": None,
+                    "derivation_json": None,
                     "status": base_stmt.excluded.status,
                     "generated_at_utc": base_stmt.excluded.generated_at_utc,
                     **{name: base_stmt.excluded[name] for name in coverage_values},
@@ -1009,7 +1057,7 @@ class DigestRepository:
         if row is None:
             return None
         digest, account = row
-        return await self._domain(digest, account.email_address)
+        return await self.load_domain(digest, account.email_address)
 
     async def get_for_account_date(
         self, account_email: str, local_date: date
@@ -1027,14 +1075,17 @@ class DigestRepository:
             .limit(1)
         )
         digest = result.scalar_one_or_none()
-        return None if digest is None else await self._domain(digest, account_email)
+        return None if digest is None else await self.load_domain(digest, account_email)
 
-    async def _domain(self, digest: DigestTable, account_email: str) -> DailyDigest:
+    async def load_domain(self, digest: DigestTable, account_email: str) -> DailyDigest:
         items = await self.get_digest_items(digest.id)
         views = await suggestion_views(
             self._session, [(item.message_id, item.analysis_id) for item, _, _ in items]
         )
-        return self.to_domain(digest, items, account_email, suggestions=views)
+        result = self.to_domain(digest, items, account_email, suggestions=views)
+        if items and await ProposalRepository(self._session).needs_review(digest.id):
+            return result.model_copy(update={"updates_need_review": True})
+        return result
 
     async def list_summaries(self, limit: int) -> tuple[SavedBriefSummary, ...]:
         """Saved Gmail briefs, newest local day first, with item counts from one query."""
@@ -1117,7 +1168,7 @@ class DigestRepository:
             .where(DigestItemTable.digest_id == digest_id)
             .order_by(DigestItemTable.position.asc())
         )
-        result = await self._session.execute(stmt)
+        result = await self._session.execute(stmt.execution_options(populate_existing=True))
         rows = result.tuples().all()
         return cast(
             list[tuple[DigestItemTable, MessageTable, AnalysisTable | None]],
@@ -1147,8 +1198,19 @@ class DigestRepository:
                 summary_val = _fallback_summary(msg_table.body_preview, msg_table.subject)
             else:
                 summary_val = analysis_table.summary or _NO_SUMMARY
+            clarify = False
+            if analysis_table is not None and analysis_table.events_json:
+                try:
+                    _, reason, _, _ = unpack_events(
+                        analysis_table.events_json, analysis_table.evidence
+                    )
+                    clarify = reason == "ambiguous"
+                except (TypeError, ValueError):
+                    # A damaged event cannot enable an action or hide the saved brief.
+                    pass
             domain_items.append(
                 DigestItem(
+                    clarify_target=clarify or msg_table.follow_up_ambiguous,
                     message_key=msg_table.provider_message_id,
                     section=DigestSection(item_table.section),
                     position=item_table.position,
@@ -1228,6 +1290,7 @@ class ConsentRepository:
                 index_elements=["account_id", "provider", "disclosure_version"],
                 set_={
                     "granted_at_utc": base_stmt.excluded.granted_at_utc,
+                    "grant_epoch": AIConsentTable.grant_epoch + 1,
                     "revoked_at_utc": None,
                 },
             )
@@ -1272,6 +1335,7 @@ class ConsentRepository:
         consent = await self.get_active(account_id, provider, disclosure_version)
         if consent is None:
             return None
+        consent.grant_epoch += 1
         consent.auto_send_limit = limit
         consent.auto_send_granted_at_utc = normalize_utc(now_utc) if limit else None
         await self._session.flush()
@@ -1291,6 +1355,7 @@ class ConsentRepository:
             )
             .values(
                 revoked_at_utc=normalize_utc(now_utc),
+                grant_epoch=AIConsentTable.grant_epoch + 1,
                 auto_send_limit=0,
                 auto_send_granted_at_utc=None,
             )

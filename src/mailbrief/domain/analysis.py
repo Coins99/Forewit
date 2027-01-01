@@ -11,7 +11,8 @@ from mailbrief.domain.bodies import MAX_ANALYSIS_CHARS
 from mailbrief.domain.common import DomainModel, normalize_utc
 from mailbrief.domain.messages import EmailContact
 
-ANALYSIS_SCHEMA_VERSION: Final = "7"  # Bump when validation changes what may be cached.
+ANALYSIS_SCHEMA_VERSION: Final = "11"  # Scope conflicting references to their matching tasks.
+MAX_FOLLOW_UPS: Final = 3
 
 # Limits shared by the analysis contract, the brief and storage.
 SUMMARY_MAX_CHARS: Final = 240
@@ -234,11 +235,63 @@ class ActionCandidate(DomainModel):
     evidence: str = Field(repr=False)
 
 
+class FollowUpCandidate(DomainModel):
+    """A proposed change. All support still needs checking against the current body."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    kind: FollowUpKind
+    object_text: str = Field(repr=False)
+    evidence: str = Field(repr=False)
+    deadline_text: str | None = Field(default=None, repr=False)
+    deadline_date: str | None = None
+    deadline_time: str | None = None
+    stated_timezone: str | None = None
+
+
+class FollowUpReview(StrEnum):
+    """Safe, content-free reason for leaving a proposed change for review."""
+
+    AMBIGUOUS = "ambiguous"
+    UNSUPPORTED = "unsupported"
+    OVER_BUDGET = "over_budget"
+    RETRACTED = "retracted"
+
+
+class FollowUpEvent(DeadlineFields):
+    """One supported event. The object and quote may be separate exact spans."""
+
+    kind: FollowUpKind
+    object_text: str = Field(min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False)
+    evidence: str = Field(min_length=2, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False)
+
+    def same_change(self, other: "FollowUpEvent") -> bool:
+        """Compare resolved effects independently of the wording used to support them."""
+        return (
+            self.kind == other.kind
+            and self.deadline_precision == other.deadline_precision
+            and self.deadline_date == other.deadline_date
+            and self.deadline_at_utc == other.deadline_at_utc
+            and self.deadline_timezone == other.deadline_timezone
+        )
+
+    @model_validator(mode="after")
+    def validate_kind(self) -> Self:
+        if self.kind is FollowUpKind.NONE:
+            raise ValueError("an event must name a change")
+        if self.kind is FollowUpKind.NEW_DEADLINE:
+            if self.deadline_date is None:
+                raise ValueError("a deadline change needs a resolved day")
+        elif self.deadline_precision is not DeadlinePrecision.NONE:
+            raise ValueError("only a deadline event carries a deadline")
+        return self
+
+
 class AnalysisCandidate(DomainModel):
     """Untrusted provider output for one request, before the analysis service validates it.
 
-    Fields are typed but unbounded. Every field is required except ``actions``, which
-    defaults to none here only; the provider's wire schema still requires it. Text fields
+    Fields are typed but unbounded. The provider requires actions and events. The
+    scalar fields accommodate the existing deterministic benchmark. Text fields
     stay out of the repr because they paraphrase or quote the email.
     """
 
@@ -256,6 +309,7 @@ class AnalysisCandidate(DomainModel):
     confidence: float
     evidence: str = Field(repr=False)
     actions: tuple[ActionCandidate, ...] = ()
+    events: tuple[FollowUpCandidate, ...] = ()
     follow_up: FollowUpKind = FollowUpKind.NONE
     follow_up_evidence: str | None = Field(default=None, repr=False)
 
@@ -321,6 +375,18 @@ class ActionSuggestion(DeadlineFields):
         return self
 
 
+type HeldReferences = Annotated[
+    tuple[
+        Annotated[
+            tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")], ...],
+            Field(min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS),
+        ],
+        ...,
+    ],
+    Field(max_length=MAX_FOLLOW_UPS),
+]
+
+
 class MessageAnalysis(DeadlineFields):
     """Validated structured analysis of one message."""
 
@@ -338,6 +404,11 @@ class MessageAnalysis(DeadlineFields):
     # characters under EVIDENCE_BODY_SHARE.
     evidence: str = Field(max_length=EVIDENCE_MAX_CHARS, repr=False)
     suggestions: tuple[ActionSuggestion, ...] = ()
+    events: tuple[FollowUpEvent, ...] = Field(default=(), max_length=MAX_FOLLOW_UPS)
+    review_reason: FollowUpReview | None = None
+    # Local matching only. Ambiguous references can block an offer, never create one.
+    held_references: HeldReferences = Field(default=(), repr=False)
+    # Compatibility fields for v7 history and consumers showing a single event.
     follow_up: FollowUpKind = FollowUpKind.NONE
     follow_up_evidence: str | None = Field(
         default=None, min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False
@@ -351,6 +422,18 @@ class MessageAnalysis(DeadlineFields):
             raise ValueError("a deadline analysis requires deadline_text")
         if (self.follow_up_evidence is None) != (self.follow_up is FollowUpKind.NONE):
             raise ValueError("follow_up_evidence must be present exactly when follow_up is set")
+        if len({event.object_text.casefold() for event in self.events}) != len(self.events):
+            raise ValueError("a single object cannot have multiple validated changes")
+        if (
+            self.events
+            and self.follow_up is not FollowUpKind.NONE
+            and (
+                len(self.events) != 1
+                or self.events[0].kind is not self.follow_up
+                or self.events[0].evidence != self.follow_up_evidence
+            )
+        ):
+            raise ValueError("scalar compatibility fields do not match the event")
         self._validate_suggestions()
         return self
 

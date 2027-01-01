@@ -150,6 +150,17 @@ async def test_malformed_part_is_counted_and_the_rest_is_kept() -> None:
     assert (body.text, body.unreadable_parts) == ("Still readable", 1)
 
 
+@pytest.mark.parametrize("size", [0, 25])
+async def test_missing_inline_data_for_nonempty_text_prevents_certification(size: int) -> None:
+    payload = part(
+        "multipart/mixed",
+        parts=[part("text/plain", "Cancel the deck."), part("text/plain", size=size)],
+    )
+    body = await extract_body(message(payload), "m1", PartStore())
+    assert body.text == "Cancel the deck."
+    assert body.unreadable_parts == int(size > 0)
+
+
 class FailingStore(PartStore):
     async def __call__(self, attachment: str) -> dict[str, object] | None:
         self.requested.append(attachment)
@@ -281,7 +292,7 @@ async def test_provider_requests_full_format_and_separate_parts(
         body = await provider.fetch_message_body("m1")
     assert (body.text, body.attachments_skipped) == ("From Gmail", 1)
     assert get_message.calls.last.request.url.params["format"] == "full"
-    assert get_message.calls.last.request.url.params["fields"] == "id,labelIds,payload"
+    assert get_message.calls.last.request.url.params["fields"] == "id,historyId,labelIds,payload"
     assert get_part.called and not zip_route.called
 
 
@@ -326,3 +337,58 @@ async def test_unnamed_non_text_parts_are_counted_not_read(mime: str) -> None:
     )
     body = await extract_body(message(payload), "m1", PartStore())
     assert (body.text, body.attachments_skipped) == ("Body text", 1)
+
+
+@pytest.mark.parametrize("labels", [None, "INBOX", ["INBOX", 1], [""], ["DRAFT"]])
+async def test_unconfirmed_label_does_not_read_separate_part(
+    respx_mock: respx.MockRouter, labels: object
+) -> None:
+    raw = message(part("text/plain", attachment_id="p1", size=12))
+    if labels is None:
+        del raw["labelIds"]
+    else:
+        raw["labelIds"] = labels
+    respx_mock.get(MESSAGES_URL + "/m1").respond(json=raw)
+    separate = respx_mock.get(MESSAGES_URL + "/m1/attachments/p1").respond(json={})
+    async with httpx.AsyncClient() as http:
+        provider = GmailProvider(FakeSession(), GmailClient(http, FakeSession()))
+        with pytest.raises((ProviderResponseError, MessageUnavailableError)):
+            await provider.fetch_message_body("m1")
+    assert not separate.called
+
+
+async def test_metadata_and_full_reads_carry_revision_and_count_retries(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mailbrief.providers.gmail.mapper import map_metadata
+    from tests.unit.providers.gmail.metadata_fixtures import ACCOUNT, metadata
+
+    attempts: list[str] = []
+    monkeypatch.setattr("mailbrief.providers.gmail.client.record", attempts.append)
+    full = message(part("text/plain", attachment_id="p1", size=12))
+    full.update(historyId="opaque01", labelIds=["UNREAD", "INBOX", "IMPORTANT"])
+    raw = metadata("m1") | {"historyId": "opaque01"}
+    route = respx_mock.get(MESSAGES_URL + "/m1").mock(
+        side_effect=[
+            httpx.Response(503),
+            httpx.Response(200, json=raw),
+            httpx.Response(200, json=full),
+        ]
+    )
+    respx_mock.get(MESSAGES_URL + "/m1/attachments/p1").respond(
+        json={"size": 12, "data": encode("Plain body.")}
+    )
+    async with httpx.AsyncClient() as http:
+        client = GmailClient(http, FakeSession(), sleep=no_sleep)
+        provider = GmailProvider(FakeSession(), client)
+        await provider.connect()
+        meta = await client.metadata("m1")
+        assert meta is not None
+        observed = map_metadata(meta, ACCOUNT)
+        body = await provider.fetch_message_body("m1")
+    assert "historyId" in route.calls[0].request.url.params["fields"]
+    assert body.provider_revision == observed.provider_revision == "opaque01"
+    assert observed.labels_known and body.labels_known and body.label_fingerprint
+    assert observed.label_fingerprint == body.label_fingerprint
+    assert body.provider_account_id == ACCOUNT.provider_account_id
+    assert attempts == ["metadata_reads", "metadata_reads", "full_reads", "part_reads"]
