@@ -34,7 +34,7 @@ from mailbrief.services.history import BriefHistory, coverage_line
 from mailbrief.services.proposals import ProposalService
 from mailbrief.storage.actions import ActionRepository
 from mailbrief.storage.repositories import AccountRepository, ConsentRepository, MessageRepository
-from mailbrief.storage.tables import AccountTable, ActionTable
+from mailbrief.storage.tables import AccountTable, ActionTable, AnalysisTable
 from mailbrief.ui.proposals_view import effect_text
 from tests.factories import make_message
 from tests.unit.services.ai_fakes import FakeAIProvider, good_candidate
@@ -43,6 +43,9 @@ from tests.unit.services.test_sync import FakeEmailProvider
 
 SEED = Path(__file__).resolve().parents[2] / "scripts/forewit_eval/Forewit_Task_Scenarios.json"
 DATA = json.loads(SEED.read_bytes())
+SINGLE_CHANGE = [
+    case for case in DATA["cases"] if case["id"] not in {"two_changes", "reply_needs_history"}
+]
 ZONE = ZoneInfo(DATA["conventions"]["time_zone"])
 SOURCE = datetime(2027, 1, 1, 14, tzinfo=UTC)
 type Record = dict[str, Any]
@@ -53,6 +56,8 @@ def test_fixture_contract() -> None:
         "5e56808fdb33d1bf27f367a62156f0960a78a4930740cccbf59d2b3af20b59e6"
     )
     assert DATA["version"] == 1 and len(DATA["cases"]) == 18
+    assert len(SINGLE_CHANGE) == 16
+    assert sum(len(case["expected"]["active_proposals"]) for case in SINGLE_CHANGE) == 7
     assert {op["type"] for case in DATA["cases"] for op in case["stream"]} == {
         "email",
         "start_candidate",
@@ -261,6 +266,19 @@ async def intervene(
 
 @pytest.mark.parametrize("case", DATA["cases"], ids=[case["id"] for case in DATA["cases"]])
 async def test_stream(session: AsyncSession, case: Record) -> None:
+    await replay(session, case, early_reuse=True, single_change=False)
+
+
+@pytest.mark.parametrize("early_reuse", [False], ids=["GA"])
+@pytest.mark.parametrize("case", SINGLE_CHANGE, ids=[case["id"] for case in SINGLE_CHANGE])
+async def test_single_change_stream(session: AsyncSession, case: Record, early_reuse: bool) -> None:
+    """Exercise the earlier contracts on today's services, without any plural inputs."""
+    await replay(session, case, early_reuse=early_reuse, single_change=True)
+
+
+async def replay(
+    session: AsyncSession, case: Record, *, early_reuse: bool, single_change: bool
+) -> None:
     owner, ids = await seed(session, case["initial_tasks"])
     account_id = owner.id
     seen: dict[str, NormalizedMessage] = {}
@@ -283,6 +301,8 @@ async def test_stream(session: AsyncSession, case: Record) -> None:
             continue
         seen[op["id"]] = message(op)
         texts[op["id"]] = op["text"]
+        if single_change:
+            assert len(candidates(op["text"])) <= 1
         marker = stream[0]["type"] if stream else ""
         queued = marker == "queue_approved_cloud_request"
         pause = queued or marker == "start_candidate"
@@ -297,7 +317,7 @@ async def test_stream(session: AsyncSession, case: Record) -> None:
             session,
             mail,
             ai,
-            Settings(ai_early_reuse=True, ai_batch_size=5, ai_body_character_limit=4000),
+            Settings(ai_early_reuse=early_reuse, ai_batch_size=5, ai_body_character_limit=4000),
             consent_gate=RecordingGate(True),
             clock=partial(now.astimezone, UTC),
         )
@@ -317,8 +337,18 @@ async def test_stream(session: AsyncSession, case: Record) -> None:
         result = await task
         assert result.status is (BriefStatus.CANCELLED if queued else BriefStatus.SAVED)
         attempts += ai.calls
+        if single_change:
+            stored = await session.scalars(select(AnalysisTable.events_json))
+            for payload in stored:
+                if payload is not None:
+                    events = payload["events"]
+                    assert isinstance(events, list) and len(events) <= 1
+        if not early_reuse:
+            assert result.stats.preflight_hits == 0
         if case["id"] == "duplicate" and not stream:
-            assert mail.reads == 0 and result.stats.preflight_hits == 1
+            assert ai.calls == 0
+            assert mail.reads == result.stats.hash_hits == int(not early_reuse)
+            assert result.stats.preflight_hits == int(early_reuse)
         if case["expected"].get("needs_clarification"):
             assert result.digest is not None
             assert sum(bool(i.clarification) for i in result.digest.items) == 1
@@ -368,9 +398,10 @@ async def test_stream(session: AsyncSession, case: Record) -> None:
             assert remaining.deadline_date == date(2027, 1, 11)
 
 
+@pytest.mark.parametrize("early_reuse", [False, True], ids=["GA", "default"])
 @pytest.mark.parametrize("stale", [False, True])
 async def test_reopen_interrupted_digest_without_transport(
-    session: AsyncSession, stale: bool
+    session: AsyncSession, stale: bool, early_reuse: bool
 ) -> None:
     case = DATA["cases"][0]
     owner, ids = await seed(session, case["initial_tasks"])
@@ -386,6 +417,7 @@ async def test_reopen_interrupted_digest_without_transport(
         texts={op["id"]: op["text"]},
         clock=lambda: received,
         proposals=FailingProposals(session),
+        early_reuse=early_reuse,
     ).generate(tz_key=ZONE.key)
     assert saved.status is BriefStatus.SAVED and saved.derivation == "failed"
     assert saved.digest and not await ProposalService(session).pending()

@@ -1959,6 +1959,45 @@ def test_owner_records_have_no_account_key_and_receipts_no_key_to_what_they_made
     assert activity == {"actions"}
 
 
+@pytest.mark.parametrize("checkpoint", ["20261231_0042"], ids=["GA"])
+def test_pre_plural_backup_survives_upgrade_and_restore(tmp_path: Path, checkpoint: str) -> None:
+    """Check the actual pre-event schema before exercising today's upgrade and restore."""
+    from mailbrief.storage.backup import create_backup
+    from mailbrief.storage.recovery import inspect_backup, restore_backup
+
+    path = tmp_path / "original.sqlite3"
+    config = _alembic_config(path)
+    command.upgrade(config, "20261114_0040")
+    _seed_before_actions(path)
+    before = _rows(path, _OLD_ROWS)
+    command.upgrade(config, checkpoint)
+    columns = {row[1] for row in _query(path, "PRAGMA table_info(analyses)")}
+    assert "events_json" not in columns
+    assert "verification" not in columns
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute(
+            "INSERT INTO ai_consents(account_id,provider,disclosure_version,granted_at_utc,"
+            "auto_send_limit,auto_send_granted_at_utc) VALUES"
+            "(1,'groq','1','2026-09-25 00:00:00',3,'2026-09-25 00:00:00')"
+        )
+        connection.commit()
+    archive = tmp_path / "checkpoint.zip"
+    create_backup(path, archive)
+    assert inspect_backup(archive).schema_revisions == (checkpoint,)
+    command.upgrade(config, "head")
+    restored = tmp_path / "restored.sqlite3"
+    restore_backup(archive, restored)
+    head = ScriptDirectory.from_config(config).get_current_head()
+    for copy in (path, restored):
+        assert _query(copy, "SELECT version_num FROM alembic_version") == [(head,)]
+        assert _query(copy, "PRAGMA foreign_key_check") == []
+        assert _earlier_columns(_rows(copy, _OLD_ROWS), before) == before
+        assert _query(copy, "SELECT events_json FROM analyses") == [(None,)]
+    assert _query(path, "SELECT grant_epoch,auto_send_limit FROM ai_consents") == [(1, 3)]
+    assert _query(restored, "SELECT grant_epoch,auto_send_limit FROM ai_consents") == [(2, 0)]
+    assert _query(restored, "SELECT verification FROM analyses") == [(None,)]
+
+
 def test_populated_0040_keeps_digest_and_decisions_without_new_authority(tmp_path: Path) -> None:
     from datetime import date
 
