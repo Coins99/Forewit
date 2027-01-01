@@ -126,7 +126,8 @@ def test_resolve_timezone_fallback_on_error(monkeypatch: pytest.MonkeyPatch) -> 
         ("America/Toronto", date(2026, 3, 8), 23),  # 02:00 spring forward
         ("America/Toronto", date(2026, 11, 1), 25),  # 02:00 fall back
         ("America/Havana", date(2026, 3, 8), 23),  # Midnight doesn't exist: 00:00 -> 01:00.
-        ("America/Havana", date(2026, 11, 1), 25),  # 01:00 -> 00:00, so midnight repeats.
+        ("America/Havana", date(2026, 11, 1), 24),  # tzdb 2026f cancels the fallback.
+        ("America/Havana", date(2025, 11, 2), 25),  # 01:00 -> 00:00, so midnight repeats.
         ("America/Santiago", date(2026, 9, 6), 23),  # 00:00 -> 01:00
         ("UTC", date(2026, 2, 28), 24),
     ],

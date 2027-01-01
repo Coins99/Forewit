@@ -354,7 +354,11 @@ class DesktopBackend(Protocol):
         load_more: bool = False,
         query: str = "",
     ) -> InboxPage: ...
-    async def search(self, text: str, account_email: str | None) -> SearchResults: ...
+    async def current_search_hit(self, hit: SearchHit) -> bool: ...
+
+    async def search(
+        self, text: str, account_email: str | None, *, related: bool = False
+    ) -> SearchResults: ...
     async def inbox_position(self, account_email: str, provider_message_id: str) -> int | None: ...
     async def set_wanted(
         self, account_email: str, provider_message_id: str, wanted: bool
@@ -1548,6 +1552,8 @@ class MainWindow(QMainWindow):
         self.insights_page.dialog_requested.connect(self.dialog_guard.show_dialog)
         # Ctrl+K (Cmd+K on macOS): go to a page, start something, or search local records.
         self.command_palette = CommandPalette(self)
+        self._palette_read: asyncio.Task[None] | None = None
+        self.command_palette.query_invalidated.connect(self._cancel_search)
         self.command_palette.query_changed.connect(self._search)
         self.command_palette.command_chosen.connect(self._run_command)
         self.command_palette.hit_chosen.connect(self._open_hit)
@@ -1649,6 +1655,7 @@ class MainWindow(QMainWindow):
             self._search_account = email
             self.command_palette.open_fresh(self.zone, self._local_today())
         self._account_email = email
+        self.command_palette.related.setVisible(email is not None)
         self.workspace.sidebar.set_account(email)
         self.connect_button.setVisible(email is None)
         self.settings_dialog.set_signed_in(email is not None)
@@ -2012,6 +2019,9 @@ class MainWindow(QMainWindow):
 
     async def _refresh_data(self) -> None:
         self.backend.reset_inbox_browsing()
+        self._navigation_generation += 1
+        self._search_read += 1
+        self.command_palette.open_fresh(self.zone, self._local_today())
         if self._closing:
             return
         self.inbox_panel.clear()
@@ -3456,26 +3466,42 @@ class MainWindow(QMainWindow):
         self.command_palette.open_fresh(self.zone, self._local_today())
         self.dialog_guard.show_dialog(self.command_palette)
 
+    def _cancel_search(self) -> None:
+        if self._palette_read is not None:
+            self._palette_read.cancel()
+            self._palette_read = None
+
     def _search(self, text: str) -> None:
+        self._cancel_search()
         if self._closing:
             return
         self._search_read += 1
         read = self._search_read
         email = self._account_email
+        related = self.command_palette.related.isChecked() and email is not None
+
+        def current() -> bool:
+            return (
+                read == self._search_read
+                and email == self._account_email
+                and not self._closing
+                and asyncio.current_task() is self._palette_read
+            )
 
         async def search() -> None:
             try:
-                results = await self.backend.search(text, email)
+                results = await self.backend.search(text, email, related=related)
             except Exception as exc:
-                log_failure(exc)
-                if read == self._search_read:
+                if current():
+                    log_failure(exc)
                     self.command_palette.show_failure(text)
                 return
-            if read == self._search_read and email == self._account_email and not self._closing:
+            if current():
                 self._search_account = email
                 self.command_palette.show_results(text, results)
 
         task = asyncio.get_running_loop().create_task(search())
+        self._palette_read = task
         # Shutdown cancels and waits for these reads before it closes the database.
         self._calendar_reads.add(task)
         task.add_done_callback(self._calendar_reads.discard)
@@ -3521,8 +3547,30 @@ class MainWindow(QMainWindow):
             self.status.setText("The mail account changed. Search again to open this brief.")
             return
         route = search_route(hit, self.zone, self._search_account)
-        if route is not None:
+        if route is None:
+            return
+        if hit.kind not in (SearchKind.BRIEF, SearchKind.MAIL):
             self._navigate(route)
+            return
+        stamp = self._navigation_stamp()
+        read = self._search_read
+
+        async def recheck() -> None:
+            try:
+                valid = await self.backend.current_search_hit(hit)
+            except Exception as exc:
+                log_failure(exc)
+                valid = False
+            if not self._navigation_current(stamp) or read != self._search_read:
+                return
+            if valid:
+                self._navigate(route)
+            else:
+                self.status.setText("Saved mail changed. Search again to open this result.")
+
+        task = asyncio.get_running_loop().create_task(recheck())
+        self._calendar_reads.add(task)
+        task.add_done_callback(self._calendar_reads.discard)
 
     def _start_or_busy(self, operation: Callable[[], Awaitable[None]]) -> None:
         if self._closing or self.start(operation, cancellable=False):
@@ -6103,6 +6151,14 @@ class MainWindow(QMainWindow):
         threads = "" if result.status is BriefStatus.CANCELLED else thread_check_text(result.sync)
         if threads:
             self.status.setText(f"{self.status.text()} {threads}")
+        if result.sync.overflow_count and result.status is not BriefStatus.CANCELLED:
+            self.status.setText(
+                f"{self.status.text()} {result.sync.overflow_notice} Use Sync and review."
+            )
+        if result.derivation == "failed":
+            self.status.setText(
+                self.status.text() + " Action updates need review. Reopen this brief to retry."
+            )
         if result.proposals_created > 0:
             count = result.proposals_created
             noun = "update" if count == 1 else "updates"
@@ -6222,12 +6278,12 @@ class MainWindow(QMainWindow):
                 # Either it only checked, because nothing may be sent or nothing is new, or it
                 # saved nothing because the brief would have lost a carried message. When that
                 # was a failure, its guidance follows below.
-                found = (
-                    needs_review_sentence(result.unrefreshed, result.ready)
-                    if result.needs_review
-                    else _ready_text(result.ready)
-                )
-                text = f"Checked Gmail at {stamp}. {found}"
+                found = _ready_text(result.ready)
+                if result.needs_review:
+                    found = needs_review_sentence(result.unrefreshed, result.ready)
+                elif result.sync.overflow_count and not result.ready:
+                    found = ""
+                text = f"Checked Gmail at {stamp}. {found}".rstrip()
             case BriefStatus.SAVED:
                 digest = result.digest
                 assert digest is not None  # A saved result always carries its digest.
@@ -6242,6 +6298,8 @@ class MainWindow(QMainWindow):
                     text += f"; {result.deferred} {waiting} for your review."
                 else:
                     text += "."
+                if result.derivation == "failed":
+                    text += " Action updates need review. Reopen this brief to retry."
                 if result.proposals_created > 0:
                     count = result.proposals_created
                     noun = "update" if count == 1 else "updates"
@@ -6261,6 +6319,8 @@ class MainWindow(QMainWindow):
             case _:
                 assert_never(result.status)
         if result.status is not BriefStatus.CANCELLED:
+            if result.sync.overflow_count:
+                text = f"{text} {result.sync.overflow_notice} Use Sync and review.".strip()
             for code in dict.fromkeys((result.error_code, result.sync.error_code)):
                 if code:
                     guidance = error_guidance(code)
@@ -6378,11 +6438,18 @@ class MainWindow(QMainWindow):
         self._review = asyncio.get_running_loop().create_future()
         self._show_page("today")  # The run page, while the review waits.
         self._review_limit, self._review_blocked = limit, blocked_ids
-        self.review_hint.setText(_review_hint(limit))
+        hint = _review_hint(limit)
+        if displaced := sum(item.displaced for item in candidates):
+            hint += (
+                f" Outside brief: {displaced} high-ranked. Uncheck a saved message to make room."
+            )
+        self.review_hint.setText(hint)
         clear_list(self.shortlist)
         for ranked in candidates:
             message = ranked.message
             label = f"{message.sender.address} — {message.subject}"
+            if ranked.displaced:
+                label += " - outside brief"
             # What the shortlist's delegate paints; the item's text stays what is read.
             row = shortlist_row(
                 ranked,

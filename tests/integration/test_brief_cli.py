@@ -23,7 +23,7 @@ from mailbrief.providers.groq.credentials import ENTRY, SERVICE
 from mailbrief.providers.groq.factory import groq_provider
 from mailbrief.providers.groq.provider import PRIVACY_NOTICE, GroqProvider
 from mailbrief.providers.local.provider import Endpoint
-from tests.unit.providers.gmail.body_fixtures import message, part
+from tests.unit.providers.gmail.body_fixtures import part
 from tests.unit.providers.gmail.metadata_fixtures import FakeSession, metadata
 from tests.unit.providers.groq.groq_fixtures import (
     CHAT_URL,
@@ -78,11 +78,9 @@ class Mailbox:
         """An Inbox message, in its own thread unless ``thread`` names another's."""
         received = received or datetime.now(UTC)
         self._identifiers.append(identifier)
-        self._router.get(f"{MESSAGES_URL}/{identifier}", params__contains={"format": "full"}).mock(
-            side_effect=lambda request: self._full_message(identifier)
-        )
         item = metadata(identifier, received=received)
         item["threadId"] = thread or f"thread_{identifier}"
+        self._serve_body(identifier, item)
         self._metadata[identifier] = self._router.get(f"{MESSAGES_URL}/{identifier}").respond(
             json=item
         )
@@ -93,12 +91,10 @@ class Mailbox:
     ) -> None:
         """A later message in ``to``'s thread, served through threads.get and, for a body
         download, like any message; never listed in the Inbox."""
-        self._router.get(f"{MESSAGES_URL}/{identifier}", params__contains={"format": "full"}).mock(
-            side_effect=lambda request: self._full_message(identifier)
-        )
         item = metadata(identifier, received=received)
         item["threadId"] = f"thread_{to}"
         item["labelIds"] = list(labels)
+        self._serve_body(identifier, item)
         self.threads[f"thread_{to}"].append(item)
 
     def empty(self) -> None:
@@ -118,9 +114,19 @@ class Mailbox:
             return httpx.Response(404)
         return httpx.Response(200, json={"id": thread, "messages": self.threads[thread]})
 
-    def _full_message(self, identifier: str) -> httpx.Response:
-        body = message(part("text/plain", self.body), identifier=identifier)
-        return httpx.Response(200, json=body)
+    def _serve_body(self, identifier: str, item: dict[str, object]) -> None:
+        """Full and metadata reads see the same labels, including archived replies."""
+
+        def full(request: httpx.Request) -> httpx.Response:
+            body: dict[str, object] = {
+                key: item[key] for key in ("id", "labelIds", "historyId") if key in item
+            }
+            body["payload"] = part("text/plain", self.body)
+            return httpx.Response(200, json=body)
+
+        self._router.get(f"{MESSAGES_URL}/{identifier}", params__contains={"format": "full"}).mock(
+            side_effect=full
+        )
 
 
 @pytest.fixture

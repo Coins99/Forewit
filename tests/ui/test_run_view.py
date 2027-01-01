@@ -478,3 +478,10 @@ def test_mail_from_an_important_sender_says_so_in_the_review() -> None:
 
     assert row.chips == (Chip(IMPORTANT, ChipTone.ACCENT), Chip(TRACKED_REPLY, ChipTone.ACCENT))
     assert shortlist_row(learned, blocked=False, outside=False, declined=False).chips == ()
+
+
+def test_review_marks_displaced_message_without_losing_tracked_reply() -> None:
+    ranked = RankedMessage(message=make_message(), score=50, reasons=(), displaced=True)
+    row = shortlist_row(ranked, blocked=False, outside=True, declined=False)
+    assert Chip("Outside brief", ChipTone.WARNING) in row.chips
+    assert Chip(TRACKED_REPLY, ChipTone.ACCENT) in row.chips

@@ -21,7 +21,7 @@ from mailbrief.ports.threads import ThreadSnapshot
 from mailbrief.providers.gmail.body import extract_body
 from mailbrief.providers.gmail.client import GmailClient, message_id
 from mailbrief.providers.gmail.errors import response_error
-from mailbrief.providers.gmail.mapper import map_metadata
+from mailbrief.providers.gmail.mapper import label_fingerprint, map_metadata, provider_revision
 
 # A tracked thread never counts drafts, trashed or spam messages (ADR 0015).
 _IGNORED_LABELS = frozenset({"DRAFT", "TRASH", "SPAM"})
@@ -79,17 +79,36 @@ class GmailProvider:
         A message in Trash or Spam is unavailable: its text is never extracted.
         """
         identifier = message_id(provider_message_id)
+        account = self._account
         async with self._slots:
             raw = await self._client.message(identifier)
             if raw is None:
                 raise MessageUnavailableError("The Gmail message is no longer available.")
-            if _DISCARDED_LABELS & _labels(raw):
-                raise MessageUnavailableError("The Gmail message is in Trash or Spam.")
+            fingerprint = label_fingerprint(raw.get("labelIds"))
+            if raw.get("id") != identifier or fingerprint is None:
+                raise response_error("Gmail did not confirm message identity and labels.")
+            if _IGNORED_LABELS & _labels(raw):
+                raise MessageUnavailableError("The Gmail message is a draft or in Trash or Spam.")
+
+            def require_same_account() -> None:
+                if account is not self._account:
+                    raise AuthenticationRequiredError("The connected Gmail account changed.")
 
             async def fetch_part(attachment: str) -> dict[str, object] | None:
+                require_same_account()
                 return await self._client.part_data(identifier, attachment)
 
-            return await extract_body(raw, identifier, fetch_part)
+            require_same_account()
+            body = await extract_body(raw, identifier, fetch_part)
+            require_same_account()
+            return body.model_copy(
+                update={
+                    "provider_account_id": account.provider_account_id if account else None,
+                    "provider_revision": provider_revision(raw),
+                    "labels_known": True,
+                    "label_fingerprint": fingerprint,
+                }
+            )
 
     async def fetch_thread(self, provider_thread_id: str) -> ThreadSnapshot:
         """A thread's message metadata, oldest first; never bodies or attachments.
@@ -244,6 +263,13 @@ class GmailProvider:
                     raw = await self._client.metadata(identifier)
                     if raw is None:
                         return None  # Mail deleted between list and get.
+                    if (
+                        raw.get("id") != identifier
+                        or label_fingerprint(raw.get("labelIds")) is None
+                    ):
+                        raise response_error("Gmail did not confirm message identity and labels.")
+                    if _IGNORED_LABELS & _labels(raw):
+                        return None
                     message = map_metadata(raw, account)
                     if message.provider_message_id != identifier:
                         raise response_error("Gmail returned mismatched message metadata.")

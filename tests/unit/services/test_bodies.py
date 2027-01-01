@@ -142,3 +142,36 @@ def test_unreadable_message_is_failed_not_empty() -> None:
     )
     prepared = prepare_body(partial, subject=None)
     assert (prepared.status, prepared.unreadable_parts) == (BodyStatus.READY, 1)
+
+
+def test_only_bounded_success_with_complete_extraction_can_be_certified() -> None:
+    source = MessageBody(
+        provider_message_id="a",
+        source=BodySource.PLAIN,
+        text="long text",
+        provider_revision="r1",
+        labels_known=True,
+        label_fingerprint="known",
+    )
+    bounded = prepare_body(source, subject=None, limit=5)
+    assert bounded.truncated and bounded.extraction_complete
+    assert bounded.provider_revision == "r1" and bounded.labels_known
+    assert bounded.label_fingerprint == "known"
+    for changes in ({"extraction_truncated": True}, {"unreadable_parts": 1}):
+        partial = prepare_body(source.model_copy(update=changes), subject=None)
+        assert partial.status is BodyStatus.READY and not partial.extraction_complete
+
+
+@pytest.mark.parametrize("wrong_id", [True, False])
+async def test_a_different_body_identity_is_never_used(wrong_id: bool) -> None:
+    class Switched:
+        async def fetch_message_body(self, provider_message_id: str) -> MessageBody:
+            return MessageBody(
+                provider_message_id="other" if wrong_id else provider_message_id,
+                provider_account_id=None if wrong_id else "another-account",
+                source=BodySource.PLAIN,
+                text="private",
+            )
+
+    (result,) = await BodyService(Switched()).prepare([ranked("a")])
+    assert result.status is BodyStatus.FAILED and not result.text

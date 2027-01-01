@@ -167,6 +167,19 @@ class AccountTable(Base):
     last_sync_at_utc: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
+class ThreadCoverageTable(Base):
+    """Latest tracked-thread coverage and monotonic change counter, scoped to the account."""
+
+    __tablename__ = "thread_coverage"
+
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    thread_id: Mapped[str] = mapped_column(String(512), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, default=1)
+    complete: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class MessageTable(Base):
     """Normalized provider message metadata; full bodies are never stored."""
 
@@ -237,6 +250,7 @@ class MessageTable(Base):
     rank_score: Mapped[int | None] = mapped_column(Integer)
     rank_reasons_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     synced_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    follow_up_reviewed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class AnalysisTable(DeadlineColumns, Base):
@@ -289,6 +303,9 @@ class AnalysisTable(DeadlineColumns, Base):
         String(16), nullable=False, default="none", server_default="none"
     )
     follow_up_evidence: Mapped[str | None] = mapped_column(String(160))
+    events_json: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
+    verification: Mapped[str | None] = mapped_column(String(64))
+    output_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
 class DigestTable(Base):
@@ -323,6 +340,9 @@ class DigestTable(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     ai_provider: Mapped[str | None] = mapped_column(String(64))
     ai_model: Mapped[str | None] = mapped_column(String(128))
+    generation: Mapped[str | None] = mapped_column(String(36))
+    derivation_state: Mapped[str | None] = mapped_column(String(16))
+    derivation_json: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class AIConsentTable(Base):
@@ -350,6 +370,10 @@ class AIConsentTable(Base):
     disclosure_version: Mapped[str] = mapped_column(String(32), nullable=False)
     granted_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     revoked_at_utc: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # Unlike timestamps, a grant epoch cannot repeat when consent is revoked and
+    # reissued at the same instant. ORM updates also compare the original epoch.
+    grant_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    __mapper_args__ = {"version_id_col": grant_epoch}
     # How many messages an automatic run may send without asking, and since when (ADR 0017).
     # It belongs to this consent: revoking the consent, or a new disclosure version, ends it.
     auto_send_limit: Mapped[int] = mapped_column(
@@ -832,6 +856,9 @@ class ActionSourceTable(Base):
     provider: Mapped[str | None] = mapped_column(String(32))
     provider_account_id: Mapped[str | None] = mapped_column(String(255))
     provider_thread_id: Mapped[str | None] = mapped_column(String(512))
+    # A reply confirming the current deadline needs no proposal but still overrides
+    # earlier instructions for this action in this thread, even after mail eviction.
+    deadline_confirmed_at_utc: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class SuggestionDecisionTable(Base):
@@ -906,6 +933,15 @@ class ActionProposalTable(DeadlineColumns, Base):
     web_link: Mapped[str] = mapped_column(Text, nullable=False)
     received_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     previous_json: Mapped[dict[str, str | None] | None] = mapped_column(JSON)
+    basis_revision: Mapped[int | None] = mapped_column(Integer)
+    basis_policy: Mapped[str | None] = mapped_column(String(32))
+    output_version: Mapped[int | None] = mapped_column(Integer)
+    basis_analysis_id: Mapped[int | None] = mapped_column(Integer)
+    superseded_by: Mapped[str | None] = mapped_column(String(512))
+    blocked_by: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    source_removed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    row_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    __mapper_args__ = {"version_id_col": row_version}
     source_added: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )

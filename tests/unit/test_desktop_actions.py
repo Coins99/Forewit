@@ -300,7 +300,10 @@ async def seed_reply_brief(path: Path) -> None:
                 deadline_at_utc=None,
                 deadline_timezone=None,
                 follow_up="cancelled",
-                follow_up_evidence="Please approve the attached proposal",
+                follow_up_evidence="Cancel the budget",
+                events=[
+                    {"kind": "cancelled", "object_text": "budget", "evidence": "Cancel the budget"}
+                ],
             )
             planned = PlannedMessage(
                 ranked=RankedMessage(message=reply, score=20),

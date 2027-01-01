@@ -69,6 +69,15 @@ class DigestItem(DomainModel):
     evidence: str | None = Field(default=None, max_length=EVIDENCE_MAX_CHARS, repr=False)
     source_url: HttpUrl
     suggestions: tuple[SuggestionView, ...] = ()
+    clarify_target: bool = False
+
+    @property
+    def clarification(self) -> str | None:
+        return (
+            "Which task did the sender mean? Check the message before updating a task."
+            if self.clarify_target
+            else None
+        )
 
     @field_validator("deadline_at_utc")
     @classmethod
@@ -118,6 +127,7 @@ class DailyDigest(DomainModel):
     generated_at_utc: datetime
     status: DigestStatus
     items: tuple[DigestItem, ...] = ()
+    updates_need_review: bool = False
     coverage: DigestCoverage | None = None  # None only for briefs saved before M4.
 
     @field_validator("generated_at_utc")
@@ -206,6 +216,7 @@ class SyncResult(DomainModel):
     message_count: int = Field(ge=0)
     failed_message_count: int = Field(default=0, ge=0)
     shortlisted_message_keys: tuple[str, ...] = ()
+    overflow_count: int = Field(default=0, ge=0)
     error_code: str | None = Field(default=None, max_length=128)
     # The threads of open actions checked after today's sync (ADR 0015).
     threads_tracked: int = Field(default=0, ge=0)
@@ -217,6 +228,21 @@ class SyncResult(DomainModel):
     threads_read: frozenset[str] = frozenset()
     # Selected messages that are replies in tracked threads outside today's Inbox (ADR 0016).
     outside_ids: frozenset[str] = frozenset()
+
+    @property
+    def overflow_notice(self) -> str:
+        """This check's high-ranked arrivals displaced by saved items, never a running total."""
+        if not self.overflow_count:
+            return ""
+        noun = "message" if self.overflow_count == 1 else "messages"
+        partial = (
+            self.status is not SyncStatus.COMPLETE
+            or self.threads_checked < self.threads_tracked
+            or self.threads_failed
+            or self.threads_stopped_code
+        )
+        prefix = "Among checked messages, " if partial else ""
+        return f"{prefix}{self.overflow_count} new high-ranked {noun} outside the brief."
 
     @field_validator("range_start_utc", "range_end_utc")
     @classmethod

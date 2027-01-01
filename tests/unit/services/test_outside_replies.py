@@ -198,7 +198,7 @@ async def test_the_owner_s_own_mail_is_never_found(
     assert not is_own_message(reply("y", "deck", IN_TODAY), mine)
 
 
-async def test_replies_already_analyzed_at_the_current_schema_are_not_found(
+async def test_schema_upgrades_do_not_resubmit_already_analyzed_replies(
     session: AsyncSession,
 ) -> None:
     owner = await track(session)
@@ -219,8 +219,8 @@ async def test_replies_already_analyzed_at_the_current_schema_are_not_found(
         )
     await session.commit()
 
-    # An analysis from an older schema doesn't count; the message is analyzed again.
-    assert await found(session, owner) == ["older", "fresh"]
+    # No new provider traffic merely because the schema was upgraded.
+    assert await found(session, owner) == ["fresh"]
 
 
 async def test_only_threads_of_this_accounts_live_open_actions_count(

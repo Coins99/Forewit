@@ -24,6 +24,8 @@ from mailbrief.domain.analysis import (
     FollowUpKind,
 )
 from mailbrief.domain.messages import EmailContact
+from mailbrief.infra.tasks import OperationStopped
+from mailbrief.ports.dispatch import dispatch_scope
 from mailbrief.ports.errors import (
     AIAuthenticationError,
     ProviderError,
@@ -54,12 +56,14 @@ from tests.unit.providers.groq.groq_fixtures import (
     MemoryVault,
     answer_every_message,
     error_body,
+    full_result,
     output_text,
     response_body,
     results_body,
     sent_messages,
     usage,
     wire_action,
+    wire_event,
     wire_result,
 )
 
@@ -67,8 +71,8 @@ BODY = "Please approve the quarterly budget by Friday 5 PM."
 MARKER = "GROQ-ERROR-MARKER-5d2e"
 REQUEST_KEYS = {"model", "messages", "response_format", "max_completion_tokens"}
 PINNED_PROMPT = (
-    "groq-2026-11-13.1",
-    "10e8a81d8e639086a3a68317b3cdde822d290d22f0ddbc0aff3cda72ed487394",
+    "groq-2026-12-31.1",
+    "924cf16a67feaa5e26fbc5372697f359bcc9a0abdcbe33fdd5132dbe1b44af17",
 )
 STEP_5_3_KEYS = {
     "message_key",
@@ -146,7 +150,7 @@ async def test_the_request_is_strict_and_minimized(
     text_format = body["response_format"]["json_schema"]
     assert text_format["strict"] is True
     levels = object_schemas(text_format["schema"])
-    assert len(levels) == 3  # The batch, each result and each suggested action.
+    assert len(levels) == 4  # A batch contains results, each with actions and events.
     for level in levels:
         assert level["additionalProperties"] is False
         assert sorted(level["required"]) == sorted(level["properties"])
@@ -266,25 +270,38 @@ def without(values: dict[str, Any], key: str) -> dict[str, Any]:
 async def test_the_follow_up_signal_becomes_part_of_the_candidate(
     respx_mock: respx.MockRouter, provider: GroqProvider
 ) -> None:
-    result = wire_result(
-        "0000abcd", BODY[:40], follow_up="new_deadline", follow_up_evidence="by Friday 5 PM"
-    )
+    result = wire_result("0000abcd", BODY[:40], events=[wire_event("by Friday 5 PM")])
     respx_mock.post(CHAT_URL).respond(json=results_body([result]))
 
     (candidate,) = (await provider.analyze([make_request()])).candidates
 
-    assert (candidate.follow_up, candidate.follow_up_evidence) == (
+    (change,) = candidate.events
+    assert (change.kind, change.evidence) == (
         FollowUpKind.NEW_DEADLINE,
         "by Friday 5 PM",
     )
 
 
+async def test_full_event_and_action_result_survives_groq(
+    respx_mock: respx.MockRouter, provider: GroqProvider
+) -> None:
+    request = make_request()
+    full = full_result(request.message_key)
+    respx_mock.post(CHAT_URL).respond(json=results_body([full]))
+    (candidate,) = (await provider.analyze([request])).candidates
+    assert len(candidate.actions) == 5
+    assert [e.object_text for e in candidate.events] == ["slides", "budget", "contract"]
+    assert all(e.deadline_date == "2026-09-18" for e in candidate.events)
+
+
 def test_the_wire_schema_requires_the_follow_up_fields() -> None:
     result = AnalysisWireBatch.model_json_schema()["$defs"]["AnalysisWireResult"]
 
-    assert {"follow_up", "follow_up_evidence"} <= set(result["required"])
-    assert result["properties"]["follow_up"]["enum"] == [
-        "none",
+    assert "events" in result["required"]
+    event = AnalysisWireBatch.model_json_schema()["$defs"]["EventWireResult"]
+    assert set(event["required"]) == set(event["properties"])
+    assert event["additionalProperties"] is False
+    assert event["properties"]["kind"]["enum"] == [
         "new_deadline",
         "cancelled",
         "delivered",
@@ -294,11 +311,12 @@ def test_the_wire_schema_requires_the_follow_up_fields() -> None:
 @pytest.mark.parametrize(
     "result",
     [
-        without(wire_result("0000abcd", BODY[:40]), "follow_up"),
-        without(wire_result("0000abcd", BODY[:40]), "follow_up_evidence"),
-        wire_result("0000abcd", BODY[:40], follow_up="postponed"),
+        without(wire_result("0000abcd", BODY[:40]), "events"),
+        wire_result("0000abcd", BODY[:40], events=[without(wire_event("by Friday"), "evidence")]),
+        wire_result("0000abcd", BODY[:40], events=[wire_event("by Friday", kind="postponed")]),
+        wire_result("0000abcd", BODY[:40], events=[wire_event("by Friday")] * 4),
     ],
-    ids=["no-follow-up", "no-follow-up-evidence", "unknown-kind"],
+    ids=["no-follow-up", "no-follow-up-evidence", "unknown-kind", "four-events"],
 )
 async def test_a_result_that_breaks_the_follow_up_schema_is_invalid_output(
     respx_mock: respx.MockRouter, provider: GroqProvider, result: dict[str, Any]
@@ -857,3 +875,23 @@ async def test_redirect_cannot_forward_key_or_mail(
         await provider.analyze([make_request()])
     assert route.call_count == 1
     assert len(respx_mock.calls) == 1
+
+
+@pytest.mark.parametrize("after", [0, 1])
+async def test_each_post_rechecks_live_permission_after_sleep(
+    respx_mock: respx.MockRouter, provider: GroqProvider, sleeps: RecordedSleeps, after: int
+) -> None:
+    route = respx_mock.post(CHAT_URL).respond(503, json=error_body("server_error"))
+
+    async def allowed() -> bool:
+        return len(sleeps.delays) < after
+
+    with dispatch_scope(allowed), pytest.raises(OperationStopped):
+        await provider.analyze([make_request()])
+    assert route.call_count == provider.requests_sent == after
+    assert len(sleeps.delays) == after
+    # The enclosing run has ended. A different invocation has its own budget and scope.
+    respx_mock.post(CHAT_URL).respond(401, json=error_body("invalid_api_key"))
+    with pytest.raises(AIAuthenticationError):
+        await provider.analyze([make_request()])
+    assert provider.requests_sent == after + 1

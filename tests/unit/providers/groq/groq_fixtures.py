@@ -74,8 +74,21 @@ def wire_result(message_key: str, evidence: str, **overrides: Any) -> dict[str, 
         "confidence": 0.8,
         "evidence": evidence,
         "actions": [],
-        "follow_up": "none",
-        "follow_up_evidence": None,
+        "events": [],
+    }
+    values.update(overrides)
+    return values
+
+
+def wire_event(evidence: str, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "kind": "new_deadline",
+        "object_text": "budget",
+        "evidence": evidence,
+        "deadline_text": "by Friday",
+        "deadline_date": "2026-09-18",
+        "deadline_time": None,
+        "stated_timezone": None,
     }
     values.update(overrides)
     return values
@@ -95,6 +108,22 @@ def wire_action(evidence: str, **overrides: Any) -> dict[str, Any]:
     }
     values.update(overrides)
     return values
+
+
+def full_result(key: str) -> dict[str, Any]:
+    """The maximum number of events and suggestions in a single generation."""
+    return wire_result(
+        key,
+        "The slides are due Friday.",
+        events=[
+            wire_event(f"{obj} due by Friday", object_text=obj, deadline_time=None)
+            for obj in ("slides", "budget", "contract")
+        ],
+        actions=[
+            wire_action(f"Send file {i}", title=f"Send file {i}", steps=["Check", "Send"])
+            for i in range(5)
+        ],
+    )
 
 
 def results_body(results: list[dict[str, Any]], **options: Any) -> dict[str, Any]:

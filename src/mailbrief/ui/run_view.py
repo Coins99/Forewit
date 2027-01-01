@@ -72,6 +72,8 @@ def shortlist_row(
 ) -> ShortlistRow:
     message = ranked.message
     chips: list[Chip] = []
+    if ranked.displaced:
+        chips.append(Chip("Outside brief", ChipTone.WARNING))
     if RankReason.IMPORTANT_SENDER in ranked.reasons:
         chips.append(Chip(IMPORTANT, ChipTone.ACCENT))
     if outside:

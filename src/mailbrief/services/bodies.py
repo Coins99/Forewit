@@ -46,6 +46,12 @@ def prepare_body(
         status = BodyStatus.EMPTY
     return PreparedBody(
         provider_message_id=body.provider_message_id,
+        provider_revision=body.provider_revision,
+        labels_known=body.labels_known,
+        label_fingerprint=body.label_fingerprint,
+        extraction_complete=bool(bounded)
+        and not body.extraction_truncated
+        and not body.unreadable_parts,
         status=status,
         text=bounded,
         source=body.source if bounded else BodySource.NONE,
@@ -115,4 +121,9 @@ class BodyService:
                 return PreparedBody(provider_message_id=message_id, status=BodyStatus.UNAVAILABLE)
             except ProviderResponseError:
                 return PreparedBody(provider_message_id=message_id, status=BodyStatus.FAILED)
+        if body.provider_message_id != message_id or (
+            body.provider_account_id is not None
+            and body.provider_account_id != item.message.provider_account_id
+        ):
+            return PreparedBody(provider_message_id=message_id, status=BodyStatus.FAILED)
         return prepare_body(body, subject=item.message.subject, limit=self._limit)

@@ -20,6 +20,7 @@ from mailbrief.services.ranking import (
     ShortlistReviewError,
     rank_messages,
     review_shortlist,
+    selection_with_overflow,
     sender_signals,
 )
 from mailbrief.services.sync import SyncService
@@ -173,6 +174,10 @@ class ApplicationService:
         ]
         return [m for m in messages if not sender_excluded(m.sender.address, excluded_senders)]
 
+    @property
+    def provider(self) -> EmailProvider:
+        return self._provider
+
     async def get_or_restore_account(self) -> AccountTable:
         """Connect or restore an existing account session and persist identity."""
         identity = await self._provider.connect()
@@ -194,6 +199,7 @@ class ApplicationService:
         shortlist_limit: int = MAX_SHORTLIST_SIZE,
         excluded_senders: tuple[str, ...] = (),
         local_date: date | None = None,
+        pinned_account: AccountTable | None = None,
         carried: Sequence[str] = (),
         carried_outside: frozenset[str] = frozenset(),
         important_senders: tuple[str, ...] = (),
@@ -243,7 +249,7 @@ class ApplicationService:
         Returns the terminal SyncResult and deterministic shortlisted RankedMessage items.
         """
         now = normalize_utc(now_utc) if now_utc is not None else datetime.now(UTC)
-        account = await self.get_or_restore_account()
+        account = pinned_account or await self.get_or_restore_account()
 
         tz = resolve_timezone(tz_key)
         window = local_day_window(now, tz) if local_date is None else day_window(local_date, tz)
@@ -253,6 +259,7 @@ class ApplicationService:
         sync_result = await self._sync_service.sync_day(
             account_id=account.id,
             account_identity=account.email_address,
+            gmail_account=account.provider_account_id if account.provider == "gmail" else None,
             window=window,
             progress=progress,
             cancel=cancel,
@@ -381,7 +388,7 @@ class ApplicationService:
         declined = frozenset(
             row.provider_message_id for row in rows if row.review_declined_at_utc is not None
         ) | await self._message_repo.declined_among(account.id, outside_all)
-        shortlist = review_shortlist(
+        shortlist, overflow = selection_with_overflow(
             ranked,
             include_ids=include_ids,
             exclude_ids=exclude_ids,
@@ -413,8 +420,18 @@ class ApplicationService:
                     ),
                 )
             )
+            review_rows = (
+                tuple(
+                    item.model_copy(update={"displaced": True})
+                    if item.message.provider_message_id in overflow
+                    else item
+                    for item in candidates
+                )
+                if overflow
+                else candidates
+            )
             selected = await shortlist_gate.review(
-                candidates,
+                review_rows,
                 tuple(item.message.provider_message_id for item in shortlist),
                 blocked_ids=blocked,
                 outside_ids=outside_all,
@@ -458,6 +475,7 @@ class ApplicationService:
         return sync_result.model_copy(
             update={
                 "shortlisted_message_keys": shortlist_keys,
+                "overflow_count": len(overflow.difference(shortlist_keys)),
                 "outside_ids": outside_all.intersection(shortlist_keys),
             }
         ), shortlist

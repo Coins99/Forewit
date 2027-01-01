@@ -259,6 +259,8 @@ def backend() -> FakeBackend:
 @pytest.fixture
 def window(qtbot: QtBot, backend: FakeBackend) -> MainWindow:
     result = MainWindow(backend)
+    # The saved September 2026 brief stays in the current year in both display zones.
+    result.now = lambda: datetime(2026, 10, 10, 12, tzinfo=UTC)
     qtbot.addWidget(result)
     return result
 

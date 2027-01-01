@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from mailbrief.domain.actions import (
     Action,
@@ -24,29 +25,35 @@ from mailbrief.domain.actions import (
     ProposalState,
 )
 from mailbrief.domain.analysis import (
+    ANALYSIS_SCHEMA_VERSION,
     DeadlinePrecision,
+    FollowUpEvent,
     FollowUpKind,
+    FollowUpReview,
     MessageAnalysis,
-    deadline_due_at,
 )
-from mailbrief.domain.common import new_public_id, normalize_utc, utc_now
+from mailbrief.domain.common import new_public_id, utc_now
 from mailbrief.domain.messages import NormalizedMessage, ProviderKind, is_own_message
-from mailbrief.services.actions import ActionConflictError, touch, urgency
+from mailbrief.domain.preferences import sender_excluded
+from mailbrief.services.actions import ActionConflictError, touch
 from mailbrief.services.analysis import PlannedMessage
 from mailbrief.services.deadlines import resolved, suggest_target_for
-from mailbrief.services.preferences import OwnerZone
+from mailbrief.services.preferences import OwnerZone, PreferencesService
 from mailbrief.services.recurrence import Repeats
 from mailbrief.services.threads import own_addresses
-from mailbrief.services.writes import commit_once
+from mailbrief.services.writes import commit_once, committed
 from mailbrief.storage.actions import ActionRepository
-from mailbrief.storage.proposals import ProposalRepository, proposal_from_row
+from mailbrief.storage.proposal_jobs import ProposalJobs, StaleBasisError
+from mailbrief.storage.proposals import ProposalBasis, ProposalRepository, proposal_from_row
 from mailbrief.storage.tables import (
     AccountTable,
     ActionProposalTable,
     ActionSourceTable,
     ActionTable,
+    AnalysisTable,
     MessageTable,
 )
+from mailbrief.text.clauses import TaskCandidate, match_task
 
 logger = logging.getLogger(__name__)
 
@@ -78,17 +85,21 @@ class ProposalNotFoundError(LookupError):
         super().__init__(_NOT_FOUND)
 
 
-def _due(action: ActionTable) -> datetime | None:
-    return deadline_due_at(
-        DeadlinePrecision(action.deadline_precision),
-        action.deadline_date,
-        action.deadline_at_utc,
-        action.deadline_timezone,
-    )
+type _Input = tuple[NormalizedMessage, MessageAnalysis, int | None, int | None, int | None]
+
+
+def _block(row: ActionProposalTable, key: str) -> None:
+    if key not in (row.blocked_by or ()):
+        row.blocked_by = [*(row.blocked_by or ()), key]
+
+
+def _release(row: ActionProposalTable, key: str) -> None:
+    if row.blocked_by and key in row.blocked_by:
+        row.blocked_by = [other for other in row.blocked_by if other != key] or None
 
 
 def _is_deadline(
-    analysis: MessageAnalysis,
+    analysis: FollowUpEvent,
     precision: str,
     text: str | None,
     day: date | None,
@@ -108,7 +119,7 @@ def _is_deadline(
     )
 
 
-def _same_deadline(action: ActionTable, analysis: MessageAnalysis) -> bool:
+def _same_deadline(action: ActionTable, analysis: FollowUpEvent) -> bool:
     """Whether the email's deadline is the action's already, or, while the owner's choice
     stands (they set or cleared the deadline), the email's deadline they replaced (B06):
     proposing it would change nothing, or undo their choice. Once an email's deadline is the
@@ -162,19 +173,20 @@ def _new_row(
     account: AccountTable,
     message: NormalizedMessage,
     message_row_id: int | None,
-    analysis: MessageAnalysis,
+    analysis: FollowUpEvent,
     timezone_name: str,
     now: datetime,
 ) -> ActionProposalTable:
     """A pending proposal with the email's snapshot, and the deadline for a new deadline."""
-    assert analysis.follow_up_evidence is not None
     row = ActionProposalTable(
         action_id=action.id,
+        basis_revision=action.revision,
+        basis_policy=ANALYSIS_SCHEMA_VERSION,
         message_id=message_row_id,
-        kind=analysis.follow_up.value,
+        kind=analysis.kind.value,
         state=ProposalState.PENDING.value,
         deadline_precision=DeadlinePrecision.NONE.value,
-        evidence=analysis.follow_up_evidence,
+        evidence=analysis.evidence,
         provider=account.provider,
         provider_account_id=account.provider_account_id,
         provider_message_id=message.provider_message_id,
@@ -186,7 +198,7 @@ def _new_row(
         source_added=False,
         created_at_utc=now,
     )
-    if analysis.follow_up is FollowUpKind.NEW_DEADLINE:
+    if analysis.kind is FollowUpKind.NEW_DEADLINE:
         deadline = resolved(analysis)
         target, reason = suggest_target_for(deadline, message.received_at_utc, timezone_name)
         row.deadline_text = deadline.text
@@ -223,7 +235,10 @@ class ProposalService:
         )
 
     async def _write[T](self, operation: Callable[[datetime], Awaitable[T]]) -> T:
-        return await commit_once(self._session, self._clock, operation)
+        try:
+            return await commit_once(self._session, self._clock, operation)
+        except StaleDataError as exc:
+            raise ActionConflictError(_STALE) from exc
 
     async def _row(self, proposal_id: int) -> ActionProposalTable:
         row = await self._proposals.get(proposal_id)
@@ -232,115 +247,244 @@ class ProposalService:
         return row
 
     async def _action(self, row: ActionProposalTable) -> ActionTable:
-        action = await self._session.get(ActionTable, row.action_id)
+        action = await self._session.get(ActionTable, row.action_id, populate_existing=True)
         assert action is not None  # A proposal goes with its action.
         return action
 
     async def _load(self, action: ActionTable) -> Action:
         return (await self._actions.load([action]))[0]
 
-    async def derive(
-        self, account: AccountTable, planned: Sequence[PlannedMessage], timezone_name: str
-    ) -> int:
-        """Store pending proposals for a brief's analyzed messages; returns how many.
+    async def capture(
+        self, account: AccountTable, messages: Sequence[NormalizedMessage]
+    ) -> ProposalBasis:
+        """Capture task and source revisions before any asynchronous analysis."""
+        return await self._proposals.capture(
+            account, {m.conversation_id for m in messages if m.conversation_id}
+        )
 
-        A message with a follow-up signal and a thread proposes an update to each live, open
-        action of the account with a source in that thread, when the action's latest source
-        there is older than the message and the message isn't already a source, most urgent
-        first. An email proposes to at most MAX_PROPOSALS_PER_EMAIL actions ever: the actions
-        that already have a proposal from it, in any state and even if since closed, use up
-        slots, and only the remaining ones are filled. A new deadline equal to the action's
-        proposes nothing and uses no slot. A proposal for the same action, email and kind, in
-        any state, is never made again; a pending one of another kind is replaced. Cached
-        analyses count like new ones. The owner's own messages (sent, or from one of the
-        account's addresses) propose nothing. Actions are never changed.
-        """
-        mine = own_addresses(account)
-        signals = [
-            (item.ranked.message, item.analysis, item.message_row_id)
-            for item in planned
-            if item.analysis is not None
-            and item.analysis.follow_up is not FollowUpKind.NONE
-            and item.ranked.message.conversation_id is not None
-            and not is_own_message(item.ranked.message, mine)
-        ]
-        if not signals:
-            return 0
+    async def retry(
+        self,
+        account: AccountTable,
+        local_date: date | None = None,
+        *,
+        generation: str | None = None,
+    ) -> int:
+        """Claim and finish each current job using saved support, without network access."""
+        jobs = ProposalJobs(self._session)
+        pending = await jobs.pending(account.id, local_date, generation)
+        created = 0
+        for key, saved in pending:
+
+            async def run(now: datetime, digest_id: int = key, job: str = saved) -> int:
+                digest = await jobs.claim(digest_id, job)
+                if digest is None:
+                    return 0
+                inputs = await jobs.recover(account, digest)
+                return await self._derive(account, inputs, digest.timezone_name, now)
+
+            try:
+                created += await self._write(run)
+            except Exception as exc:
+                await committed(
+                    self._session, jobs.failed(key, saved, stale=isinstance(exc, StaleBasisError))
+                )
+                raise
+        return created
+
+    async def derive(
+        self,
+        account: AccountTable,
+        planned: Sequence[PlannedMessage],
+        timezone_name: str,
+        *,
+        basis: ProposalBasis | None = None,
+    ) -> int:
+        """Derive from in-memory local analyses with the same guards used on job recovery."""
 
         async def run(now: datetime) -> int:
-            threads = {message.conversation_id for message, _, _ in signals}
-            sources = await self._proposals.thread_sources(
-                account.provider,
-                account.provider_account_id,
-                (thread for thread in threads if thread is not None),
-            )
-            # Each thread's actions with their latest source there.
-            latest: dict[str, dict[int, tuple[ActionTable, datetime]]] = {}
-            for source in sources:
-                by_action = latest.setdefault(source.thread_id, {})
-                known = by_action.get(source.action.id)
-                if known is None or source.received_at_utc > known[1]:
-                    by_action[source.action.id] = (source.action, source.received_at_utc)
-            action_ids = {source.action.id for source in sources}
-            keys = {message.provider_message_id for message, _, _ in signals}
-            already = await self._proposals.sources_among(action_ids, keys)
-            existing = await self._proposals.for_actions_and_messages(action_ids, keys)
-            proposed = await self._proposals.proposed_actions(
-                account.provider, account.provider_account_id, keys
-            )
-            created = 0
-            for message, analysis, message_row_id in signals:
-                assert analysis is not None and message.conversation_id is not None
-                key = message.provider_message_id
-                received = normalize_utc(message.received_at_utc)
-                candidates = sorted(
-                    (
-                        action
-                        for action, since in latest.get(message.conversation_id, {}).values()
-                        if since < received and (action.id, key) not in already
-                    ),
-                    key=lambda action: (
-                        *urgency(
-                            action.target_date,
-                            _due(action),
-                            action.priority,
-                            action.created_at_utc,
-                        ),
-                        action.id,
-                    ),
-                )
-                slots = MAX_PROPOSALS_PER_EMAIL - len(proposed.get(key, ()))
-                for action in candidates:
-                    rows = existing.get((action.id, key), [])
-                    if not rows and slots <= 0:
-                        continue  # This email has proposed to as many actions as it may.
-                    if analysis.follow_up is FollowUpKind.NEW_DEADLINE and _same_deadline(
-                        action, analysis
-                    ):
-                        continue
-                    if any(row.kind == analysis.follow_up.value for row in rows):
-                        continue  # Made before; applied or dismissed ones never come back.
-                    for row in rows:
-                        if row.state == ProposalState.PENDING.value:
-                            await self._proposals.delete(row)  # A newer analysis replaces it.
-                    self._proposals.add(
-                        _new_row(
-                            action, account, message, message_row_id, analysis, timezone_name, now
-                        )
+            await self._proposals.serialize()
+            if basis is not None:
+                current = await self._proposals.capture(account, set(basis.threads))
+                if current.model_copy(update={"generation": basis.generation}) != basis:
+                    raise StaleBasisError
+            inputs: list[_Input] = []
+            for item in planned:
+                if item.analysis is None:
+                    continue
+                message = item.ranked.message
+                if (
+                    basis is not None
+                    and message.conversation_id
+                    and message.conversation_id not in basis.threads
+                ):
+                    raise StaleBasisError
+                version = None
+                if item.analysis_row_id is not None:
+                    row = await self._session.get(
+                        AnalysisTable, item.analysis_row_id, populate_existing=True
                     )
-                    created += 1
-                    if not rows:
-                        slots -= 1
-            return created
+                    if row is None or row.message_id != item.message_row_id:
+                        raise StaleBasisError
+                    version = row.output_version
+                inputs.append(
+                    (message, item.analysis, item.message_row_id, item.analysis_row_id, version)
+                )
+            return await self._derive(account, inputs, timezone_name, now)
 
-        created = await self._write(run)
-        logger.info("Follow-up proposals: %d created from %d signals", created, len(signals))
+        return await self._write(run)
+
+    async def _derive(
+        self, account: AccountTable, inputs: Sequence[_Input], timezone_name: str, now: datetime
+    ) -> int:
+        mine = own_addresses(account)
+        exclusions = (await PreferencesService(self._session).get()).excluded_senders
+        signals = [
+            item
+            for item in inputs
+            if item[0].conversation_id
+            and item[0].provider.value == account.provider
+            and item[0].provider_account_id == account.provider_account_id
+            and not is_own_message(item[0], mine)
+            and not sender_excluded(item[0].sender.address, exclusions)
+        ]
+        threads = {item[0].conversation_id for item in signals if item[0].conversation_id}
+        if not threads:
+            return 0
+        sources = await self._proposals.thread_sources(
+            account.provider, account.provider_account_id, threads
+        )
+        latest: dict[str, dict[int, tuple[ActionTable, datetime]]] = {}
+        support: dict[tuple[str, int], list[ActionSourceTable]] = {}
+        for source in sources:
+            support.setdefault((source.thread_id, source.action.id), []).append(source.source)
+            by_action = latest.setdefault(source.thread_id, {})
+            known = by_action.get(source.action.id)
+            if known is None or source.received_at_utc > known[1]:
+                by_action[source.action.id] = (source.action, source.received_at_utc)
+        keys = {item[0].provider_message_id for item in signals}
+        action_ids = {source.action.id for source in sources}
+        already = await self._proposals.sources_among(action_ids, keys)
+        collisions = await self._proposals.collisions(account, action_ids, keys)
+        history = await self._proposals.history(account, threads)
+        proposed = await self._proposals.proposed_actions(
+            account.provider, account.provider_account_id, keys
+        )
+        cached = await self._proposals.replies(account.id, threads)
+        replies = {m.provider_message_id: m for m in cached}
+        created = 0
+        # Order by receipt. A tie never settles a conflict in favour of either ID.
+        for message, analysis, message_id, analysis_id, version in sorted(
+            signals, key=lambda item: (item[0].received_at_utc, item[0].provider_message_id)
+        ):
+            key, thread = message.provider_message_id, message.conversation_id
+            assert thread is not None
+            received = message.received_at_utc
+            candidates = {
+                action.id: action
+                for action, since in latest.get(thread, {}).values()
+                if since < received and (action.id, key) not in already
+            }
+            tasks = [TaskCandidate(a.id, a.title, a.ownership) for a in candidates.values()]
+            matches: dict[int, list[FollowUpEvent]] = {}
+            unclear = analysis.review_reason is not None or (
+                not analysis.events and analysis.follow_up is not FollowUpKind.NONE
+            )
+            for event in analysis.events:
+                target = match_task(event, tasks)
+                if target is None or (target, key) in collisions:
+                    unclear = True
+                else:
+                    matches.setdefault(target, []).append(event)
+            retracted = analysis.review_reason is FollowUpReview.RETRACTED
+            reviewed = not unclear and all(len(group) == 1 for group in matches.values())
+            if key in replies:
+                reply = replies[key]
+                if message_id is not None and (
+                    message_id != reply.id
+                    or thread != reply.conversation_id
+                    or message.received_at_utc != reply.received_at_utc
+                    or message.sender.address != reply.sender_address
+                ):
+                    raise StaleBasisError
+                reply.follow_up_reviewed = reviewed
+            related = [row for row in history if row.provider_thread_id == thread]
+            for prior in related:
+                if prior.provider_message_id == key or prior.received_at_utc > received:
+                    continue
+                target_events = matches.get(prior.action_id, [])
+                if prior.received_at_utc == received and target_events:
+                    _block(prior, key)
+                elif retracted or len(target_events) == 1:
+                    prior.superseded_by = key
+                elif reviewed:
+                    _release(prior, key)
+                else:
+                    _block(prior, key)
+            used = proposed.setdefault(key, set())
+            for target, events in matches.items():
+                if len(events) != 1 or retracted:
+                    continue
+                event = events[0]
+                action = candidates[target]
+                previous = [row for row in related if row.action_id == target]
+                same = [row for row in previous if row.provider_message_id == key]
+                if any(
+                    row.kind == event.kind.value or row.state != ProposalState.PENDING.value
+                    for row in same
+                ):
+                    continue
+                # A reply confirming the existing deadline leaves no proposal row.
+                # Keep its receipt time scoped to this action and thread so a late
+                # older (or simultaneous) instruction cannot override it on replay.
+                snapshots = support[thread, target]
+                if any(
+                    source_row.deadline_confirmed_at_utc is not None
+                    and source_row.deadline_confirmed_at_utc >= received
+                    for source_row in snapshots
+                ):
+                    continue
+                if event.kind is FollowUpKind.NEW_DEADLINE and _same_deadline(action, event):
+                    for source_row in snapshots:
+                        source_row.deadline_confirmed_at_utc = received
+                    continue
+                if target not in used and len(used) >= MAX_PROPOSALS_PER_EMAIL:
+                    continue
+                for old in same:
+                    old.superseded_by = key
+                row = _new_row(action, account, message, message_id, event, timezone_name, now)
+                row.basis_analysis_id = analysis_id
+                row.output_version = version
+                for old in previous:
+                    if old.provider_message_id != key and old.received_at_utc == received:
+                        _block(row, old.provider_message_id)
+                    elif old.received_at_utc > received:
+                        row.superseded_by = old.provider_message_id
+                for later in cached:
+                    if (
+                        later.conversation_id == thread
+                        and not later.follow_up_reviewed
+                        and later.provider_message_id != key
+                        and later.received_at_utc >= received
+                        and not later.is_sent
+                        and later.sender_address.strip().casefold() not in mine
+                    ):
+                        _block(row, later.provider_message_id)
+                self._proposals.add(row)
+                history.append(row)
+                used.add(target)
+                created += 1
+        logger.info("Follow-up proposals: %d created from %d messages", created, len(signals))
         return created
 
     async def get(self, proposal_id: int) -> ActionProposal:
         """A proposal in any state."""
         row = await self._row(proposal_id)
         action = await self._action(row)
+        if row.state == ProposalState.PENDING.value:
+            if action.deleted_at_utc is not None or action.status != ActionStatus.OPEN.value:
+                raise ActionConflictError(_NOT_OPEN)
+            if not await self._proposals.current(row.id):
+                raise ActionConflictError(_STALE)
         return proposal_from_row(
             row, action.public_id, action.title, action.revision, action.deadline_origin
         )
@@ -382,13 +526,14 @@ class ProposalService:
         """
 
         async def run(now: datetime) -> Action:
+            await self._proposals.serialize()
             row = await self._row(proposal_id)
             if row.state != ProposalState.PENDING.value:
                 raise ActionConflictError(_DECIDED)
             action = await self._action(row)
             if action.deleted_at_utc is not None or action.status != ActionStatus.OPEN.value:
                 raise ActionConflictError(_NOT_OPEN)
-            if action.revision != expected_revision:
+            if action.revision != expected_revision or not await self._proposals.current(row.id):
                 raise ActionConflictError(_STALE)
             previous_status, previous_completed = action.status, action.completed_at_utc
             row.previous_json = _previous(action)
@@ -465,6 +610,7 @@ class ProposalService:
         """
 
         async def run(now: datetime) -> Action:
+            await self._proposals.serialize()
             row = await self._row(proposal_id)
             action = await self._action(row)
             saved = row.previous_json
@@ -487,6 +633,8 @@ class ProposalService:
             row.applied_revision = None
             row.decided_at_utc = None
             touch(action, now)
+            if row.basis_revision is not None:
+                row.basis_revision = action.revision
             await self._actions.record_activity(
                 action, ActionActivityKind.UNDO, now, undo_of_revision=expected_revision
             )
@@ -498,10 +646,13 @@ class ProposalService:
         """Dismiss a pending proposal; it is never proposed again. No action revision."""
 
         async def run(now: datetime) -> None:
+            await self._proposals.serialize()
             row = await self._row(proposal_id)
             if row.state == ProposalState.APPLIED.value:
                 raise ActionConflictError(_APPLIED)
             if row.state == ProposalState.PENDING.value:
+                if not await self._proposals.current(row.id):
+                    raise ActionConflictError(_STALE)
                 row.state = ProposalState.DISMISSED.value
                 row.decided_at_utc = now
 
@@ -511,10 +662,13 @@ class ProposalService:
         """Make a dismissed proposal pending again. No action revision."""
 
         async def run(now: datetime) -> None:
+            await self._proposals.serialize()
             row = await self._row(proposal_id)
             if row.state == ProposalState.APPLIED.value:
                 raise ActionConflictError(_APPLIED)
             if row.state == ProposalState.DISMISSED.value:
+                if not await self._proposals.current(row.id):
+                    raise ActionConflictError(_STALE)
                 row.state = ProposalState.PENDING.value
                 row.decided_at_utc = None
 

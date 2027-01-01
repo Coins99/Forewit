@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -133,6 +133,8 @@ def build(
     proposals: ProposalService | None = None,
     threads: ThreadService | None = None,
     reader: FakeBodyReader | None = None,
+    clock: Callable[[], datetime] = lambda: NOW,
+    early_reuse: bool = True,
 ) -> BriefService:
     mailbox = list(inbox() if messages is None else messages)
     email = email or FakeEmailProvider(pages=[mailbox])
@@ -155,7 +157,8 @@ def build(
         analysis=AnalysisService(session, provider, batch_size=batch_size),
         digests=DigestService(session),
         consent_gate=gate,
-        clock=lambda: NOW,
+        clock=clock,
+        early_reuse=early_reuse,
         proposals=proposals,
     )
 
@@ -462,8 +465,10 @@ async def test_credentials_are_checked_only_when_something_must_be_sent(
     assert provider.credential_checks == 0
 
 
-async def test_cancel_during_analysis_keeps_results_but_writes_no_brief(
+@pytest.mark.parametrize("committed", [0, 1])
+async def test_cancel_discards_in_flight_and_keeps_only_committed_batches(
     session: AsyncSession,
+    committed: int,
 ) -> None:
     cancel = asyncio.Event()
 
@@ -471,7 +476,7 @@ async def test_cancel_during_analysis_keeps_results_but_writes_no_brief(
         cancel.set()
         return answer_all()(requests)
 
-    script: list[ScriptItem] = [answer_then_cancel]
+    script: Sequence[ScriptItem] = [answer_all()] * committed + [answer_then_cancel]
     provider = FakeAIProvider(script)
 
     result = await build(session, provider, RecordingGate(answer=True), batch_size=1).generate(
@@ -480,14 +485,14 @@ async def test_cancel_during_analysis_keeps_results_but_writes_no_brief(
 
     account_id = await account_id_of(session)
     assert result.status is BriefStatus.CANCELLED
-    assert provider.calls == result.ai_calls == 1
+    assert provider.calls == result.ai_calls == 1 + committed
     assert await DigestRepository(session).get_by_account_and_date(account_id, TODAY) is None
     stored = []
     for message_id in ("m0", "m1"):
         row = await MessageRepository(session).get_by_provider_message_id(account_id, message_id)
         assert row is not None
         stored.extend(await AnalysisRepository(session).get_by_message_id(row.id))
-    assert len(stored) == 1
+    assert len(stored) == committed
 
 
 async def test_the_preview_states_the_body_limit_the_body_service_applies(
@@ -1071,19 +1076,36 @@ async def link_m0_to_an_action(session: AsyncSession, key: str = "m0") -> str:
     return row.public_id
 
 
+def cancellation_texts(messages: Sequence[NormalizedMessage]) -> dict[str, str]:
+    texts = texts_for(messages)
+    for key in texts:
+        if key.endswith("1"):
+            texts[key] = "Cancel the budget. The finance team has changed its plans."
+    return texts
+
+
+def cancellation_signal() -> ScriptItem:
+    return answer_all(
+        events=({"kind": "cancelled", "object_text": "budget", "evidence": "Cancel the budget"},)
+    )
+
+
 async def test_a_saved_brief_turns_follow_up_signals_into_proposals(
     session: AsyncSession,
 ) -> None:
-    signal = answer_all(follow_up="cancelled", follow_up_evidence="waiting on it")
-    first = await build(session, FakeAIProvider([signal]), RecordingGate(answer=True)).generate(
-        tz_key=ZONE
-    )
+    signal = cancellation_signal()
+    first = await build(
+        session,
+        FakeAIProvider([signal]),
+        RecordingGate(answer=True),
+        texts=cancellation_texts(inbox()),
+    ).generate(tz_key=ZONE)
     public_id = await link_m0_to_an_action(session)
 
     # Again, from the cached analyses: m1 continues the action's thread; m0 is its source.
-    second = await build(session, FakeAIProvider(), RecordingGate(answer=True)).generate(
-        tz_key=ZONE
-    )
+    second = await build(
+        session, FakeAIProvider(), RecordingGate(answer=True), texts=cancellation_texts(inbox())
+    ).generate(tz_key=ZONE)
 
     assert (first.proposals_created, second.proposals_created) == (0, 1)
     assert second.status is BriefStatus.SAVED
@@ -1093,8 +1115,8 @@ async def test_a_saved_brief_turns_follow_up_signals_into_proposals(
 
 async def test_a_past_day_s_brief_makes_proposals_too(session: AsyncSession) -> None:
     provider = RangeProvider(two_days())
-    signal = answer_all(follow_up="cancelled", follow_up_evidence="waiting on it")
-    texts = texts_for(two_days())
+    signal = cancellation_signal()
+    texts = cancellation_texts(two_days())
     first = await build(
         session, FakeAIProvider([signal]), RecordingGate(True), email=provider, texts=texts
     ).generate(tz_key=ZONE, local_date=YESTERDAY)
@@ -1235,7 +1257,7 @@ async def test_an_outside_reply_goes_through_the_same_consent_and_limit(
 
 
 class FailingProposals(ProposalService):
-    async def derive(self, *_args: object, **_kwargs: object) -> int:
+    async def retry(self, *_args: object, **_kwargs: object) -> int:
         raise RuntimeError("PRIVATE-DETAIL")
 
 
@@ -1251,5 +1273,6 @@ async def test_a_failure_to_propose_never_fails_the_saved_brief(
 
     assert result.status is BriefStatus.SAVED
     assert result.proposals_created == 0
+    assert result.derivation == "failed" and result.stats.proposal_failures == 1
     assert "Follow-up proposals failed: RuntimeError" in caplog.text
     assert "PRIVATE-DETAIL" not in caplog.text

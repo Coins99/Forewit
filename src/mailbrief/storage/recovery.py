@@ -258,7 +258,8 @@ def _prepare_restored_database(database: Path) -> None:
     with closing(sqlite3.connect(database)) as connection:
         # Restoring history must not restore permission to send automatically.
         connection.execute(
-            "UPDATE ai_consents SET auto_send_limit=0, auto_send_granted_at_utc=NULL"
+            "UPDATE ai_consents SET auto_send_limit=0, auto_send_granted_at_utc=NULL, "
+            "grant_epoch=grant_epoch+1"
         )
         # Local consent allows unattended body reads too; restored grants are inert. The
         # time is written as SQLAlchemy stores every other one: UTC, a space, no offset.
@@ -267,6 +268,12 @@ def _prepare_restored_database(database: Path) -> None:
             "AND revoked_at_utc IS NULL",
             (utc_now().replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds"),),
         )
+        # Restored jobs and approvals were derived on another generation of the dataset.
+        connection.execute("UPDATE analyses SET verification=NULL")
+        connection.execute(
+            "UPDATE digests SET generation=NULL, derivation_json=NULL, derivation_state=NULL"
+        )
+        connection.execute("UPDATE action_proposals SET basis_revision=NULL")
         # Pagination checkpoints belong to a live scan, never restored history.
         connection.execute("UPDATE sync_runs SET inbox_continuation=NULL")
         connection.execute("DELETE FROM inbox_scan_messages")

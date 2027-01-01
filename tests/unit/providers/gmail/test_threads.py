@@ -50,7 +50,7 @@ async def test_the_thread_request_asks_for_metadata_only(respx_mock: respx.MockR
         "Precedence",
     ]
     assert request.url.params["fields"] == (
-        "id,messages(id,threadId,labelIds,internalDate,snippet,payload/headers)"
+        "id,messages(id,threadId,historyId,labelIds,internalDate,snippet,payload/headers)"
     )
     assert "body" not in request.url.params["fields"]
     assert "raw" not in request.url.params["fields"]

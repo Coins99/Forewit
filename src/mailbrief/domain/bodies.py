@@ -25,6 +25,10 @@ class MessageBody(DomainModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     provider_message_id: str = Field(min_length=1, max_length=512)
+    provider_account_id: str | None = Field(default=None, repr=False)
+    provider_revision: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+    labels_known: bool = False
+    label_fingerprint: str | None = Field(default=None, repr=False)
     text: str = Field(default="", max_length=MAX_EXTRACTED_CHARS, repr=False)
     source: BodySource
     attachments_skipped: int = Field(default=0, ge=0)
@@ -53,6 +57,11 @@ class PreparedBody(DomainModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     provider_message_id: str = Field(min_length=1, max_length=512)
+    provider_revision: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+    labels_known: bool = False
+    label_fingerprint: str | None = Field(default=None, repr=False)
+    # A deliberate analysis text limit is reproducible. Missing or cut MIME data isn't.
+    extraction_complete: bool = False
     status: BodyStatus
     text: str = Field(default="", max_length=MAX_ANALYSIS_CHARS, repr=False)
     source: BodySource = BodySource.NONE

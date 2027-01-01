@@ -447,6 +447,7 @@ async def test_mail_opens_on_its_inbox_page_or_in_gmail(
     window = await window_for(qtbot, backend)
 
     window._open_hit(MAIL_HIT)
+    await window.drain_calendar_reads()
     await finish(window)
     assert window.workspace.current_page() == "inbox"
     assert pages[-1] == 100
@@ -455,9 +456,12 @@ async def test_mail_opens_on_its_inbox_page_or_in_gmail(
     assert current is not None and current.provider_message_id == "m150"
 
     window._open_hit(MAIL_HIT.model_copy(update={"message_id": "archived"}))
+    await window.drain_calendar_reads()
     await finish(window)
     window._open_hit(OLD_MAIL_HIT)
+    await window.drain_calendar_reads()
     window._open_hit(OLD_MAIL_HIT.model_copy(update={"web_link": "https://evil.example/x"}))
+    await window.drain_calendar_reads()
     assert opened == [MAIL_HIT.web_link, OLD_MAIL_HIT.web_link]  # Only Gmail links.
     window._open_hit("not a hit")  # Ignored.
 
@@ -519,7 +523,28 @@ async def test_runtime_search_and_inbox_position_read_only_local_data(tmp_path: 
         )
         assert await backend.get_action(created.public_id) == created
 
+        # A cached address alone cannot grant access. Establish the fake live identity.
+        assert [hit.kind for hit in (await backend.search("budget", "owner@example.com")).hits] == [
+            SearchKind.ACTION
+        ]
+        backend._search_identity = AccountIdentity(
+            provider=ProviderKind.GMAIL,
+            provider_account_id="owner@example.com",
+            email_address="owner@example.com",
+        )
         found = await backend.search("budget", "owner@example.com")
+        scoped_mail = found.hits[-1]
+        assert await backend.current_search_hit(scoped_mail)
+        assert not await backend.current_search_hit(
+            scoped_mail.model_copy(update={"web_link": "https://example.com"})
+        )
+        assert not await backend.current_search_hit(
+            scoped_mail.model_copy(update={"provider_account_id": "foreign"})
+        )
+        assert not (await backend.search("budget missing", "owner@example.com")).hits
+        assert (await backend.search("budget missing", "owner@example.com", related=True)).hits == (
+            scoped_mail,
+        )
 
         assert [(hit.kind, hit.title) for hit in found.hits] == [
             (SearchKind.ACTION, "Approve the budget"),
@@ -532,3 +557,116 @@ async def test_runtime_search_and_inbox_position_read_only_local_data(tmp_path: 
         assert await backend.inbox_position("other@example.com", "m1") is None
     finally:
         await backend.close()
+
+
+def test_saved_brief_excerpt_in_visible_result(palette: CommandPalette) -> None:
+    palette.field.setText("lease")
+    hit = SearchHit(kind=SearchKind.BRIEF, title="Saved brief", detail="The lease expires in July.")
+    palette.show_results("lease", SearchResults(hits=(hit,)))
+    assert "The lease expires in July." in texts(palette)[1]
+
+
+async def test_related_saved_mail_is_explicit_and_preserves_selection(
+    qtbot: QtBot,
+    backend: FakeBackend,
+) -> None:
+    window = await window_for(qtbot, backend)
+    window._open_palette()
+    palette = window.command_palette
+    palette.field.setText("budget figures")
+    assert not palette.related.isEnabled()
+    qtbot.waitUntil(lambda: window._search_read == 1)
+    await window.drain_calendar_reads()
+    initial_related = backend.related_search
+    assert not initial_related and palette.related.isEnabled()
+    palette.results.setCurrentRow(palette.results.count() - 1)
+    selected = palette.results.currentItem().text()
+    palette.related.click()
+    assert palette.results.currentItem().text() == selected
+    assert "Exact results remain available" in palette.note.text()
+    qtbot.waitUntil(lambda: window._search_read == 2)
+    await window.drain_calendar_reads()
+    assert backend.related_search and palette.results.currentItem().text() == selected
+    assert "partial matches" in palette.note.text()
+    palette.related.click()
+    assert palette.note.text() == HINT
+    palette.related.click()
+    assert "partial matches" in palette.note.text()
+    qtbot.wait(DEBOUNCE_MS * 2)
+    assert len(backend.searches) == 2
+    palette.field.setText("bn")
+    assert not palette.related.isChecked() and not palette.related.isEnabled()
+    palette.reject()
+
+
+async def test_activation_checks_scoped_result_again(qtbot: QtBot, backend: FakeBackend) -> None:
+    window = await window_for(qtbot, backend)
+    previous = window.workspace.current_page()
+    stale = MAIL_HIT.model_copy(update={"provider_account_id": "not-the-connected-account"})
+    window._open_hit(stale)
+    await window.drain_calendar_reads()
+    assert "Search again" in window.status.text()
+    assert window.workspace.current_page() == previous
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_cancelled_search_cannot_publish_after_account_change(
+    qtbot: QtBot,
+    backend: FakeBackend,
+    fail: bool,
+) -> None:
+    started = asyncio.Event()
+
+    async def delayed(
+        text: str, account_email: str | None, *, related: bool = False
+    ) -> SearchResults:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if fail:
+                raise RuntimeError("obsolete") from None
+        return RESULTS
+
+    backend.search = delayed  # type: ignore[method-assign]
+    window = await window_for(qtbot, backend)
+    window._open_palette()
+    palette = window.command_palette
+    palette.field.setText("budget")
+    window._search("budget")
+    await asyncio.wait_for(started.wait(), 2)
+    window._set_account(None)
+    await window.drain_calendar_reads()
+    assert palette.note.text() == HINT
+    assert "Actions" not in texts(palette)
+    assert palette.related.isHidden()
+    palette.reject()
+
+
+def test_exact_result_can_be_opened_while_related_is_pending(palette: CommandPalette) -> None:
+    chosen: list[SearchHit] = []
+    palette.hit_chosen.connect(chosen.append)
+    palette.show()
+    palette.field.setText("budget figures")
+    palette.show_results("budget figures", SearchResults(hits=(MAIL_HIT,)))
+    palette.related.click()
+    QTest.keyClick(palette.field, Qt.Key.Key_Return)
+    assert chosen == [MAIL_HIT] and not palette.isVisible()
+
+
+def test_related_failure_keeps_exact_rows_and_current_keyboard_selection(
+    palette: CommandPalette,
+) -> None:
+    palette.field.setText("budget figures")
+    palette.show_results("budget figures", RESULTS)
+    palette.related.click()
+    QTest.keyClick(palette.field, Qt.Key.Key_Down)
+    current = palette.results.currentItem().text()
+    palette.show_failure("budget figures")
+    assert not palette.related.isChecked() and "Exact results remain" in palette.note.text()
+    assert palette.results.currentItem().text() == current
+    palette.related.click()
+    palette.show_results(
+        "budget figures", RESULTS.model_copy(update={"hits": (*RESULTS.hits, OLD_MAIL_HIT)})
+    )
+    assert palette.results.currentItem().text() == current

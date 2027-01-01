@@ -1493,19 +1493,30 @@ def test_validate_candidate_cleans_text_the_model_wrote_itself() -> None:
 def test_stored_quotes_keep_no_control_character_the_model_put_between_words() -> None:
     """Matching ignores how words are spaced, so a quote can match the email and still carry
     the model's own carriage returns and separators. None of them is stored."""
-    request = make_request()
+    request = make_request(
+        received_at_utc=datetime(2026, 9, 2, 12, tzinfo=UTC),
+        body_text=BODY + " Thank you for your time.",
+    )
     candidate = good_candidate(
         request,
         evidence="Please\rapprove\x0b the\x1fquarterly",
-        follow_up="delivered",
-        follow_up_evidence="finance\x0cteam\x85needs",
+        events=[
+            {
+                "kind": "new_deadline",
+                "object_text": "budget",
+                "evidence": "budget\x0cby\x85Friday 5 PM",
+                "deadline_text": "Friday 5 PM",
+                "deadline_date": "2026-09-04",
+                "deadline_time": "17:00",
+            }
+        ],
         actions=(good_action(request, evidence="by Friday\r\n5\x1ePM"),),
     )
 
     analysis = validate_candidate(candidate, request)
 
     assert analysis.evidence == "Please approve the quarterly"
-    assert analysis.follow_up_evidence == "finance team needs"
+    assert analysis.follow_up_evidence == "budget by Friday 5 PM"
     assert analysis.suggestions[0].evidence == "by Friday 5 PM"
 
 
@@ -1655,34 +1666,37 @@ async def test_an_incomplete_answer_from_any_provider_counts(session: AsyncSessi
 
 
 FOLLOW_BODY = (
-    "Thanks for the update. Can we move the review to next Monday? The finance team is "
+    "Thanks for the update. Cancel the slides please. The finance team is "
     "still collecting the figures, so Friday is too early. No longer needed: the old draft."
 )
-MOVE = "Can we move the review to next Monday?"
+MOVE = "Cancel the slides please"
 
 
 @pytest.mark.parametrize(
-    ("kind", "overrides"),
+    ("kind", "obj", "phrase", "overrides"),
     [
         (
             FollowUpKind.NEW_DEADLINE,
-            {"deadline_text": "next Monday", "deadline_date": "2026-09-07"},
+            "slides",
+            "The slides are due Monday",
+            {"deadline_text": "Monday", "deadline_date": "2026-09-07"},
         ),
-        (FollowUpKind.CANCELLED, {}),
-        (FollowUpKind.DELIVERED, {}),
+        (FollowUpKind.CANCELLED, "slides", "Cancel the slides", {}),
+        (FollowUpKind.DELIVERED, "slides", "The slides are attached", {}),
     ],
 )
 def test_validate_candidate_keeps_a_follow_up_that_quotes_the_email(
-    kind: FollowUpKind, overrides: dict[str, object]
+    kind: FollowUpKind, obj: str, phrase: str, overrides: dict[str, object]
 ) -> None:
-    request = make_request(body_text=FOLLOW_BODY)
+    request = make_request(body_text=f"Thanks for the update. {phrase}. Please reply later.")
     candidate = good_candidate(
-        request, follow_up=kind.value, follow_up_evidence=f"“{MOVE}”", **overrides
+        request,
+        events=[{"kind": kind.value, "object_text": obj, "evidence": f"“{phrase}”", **overrides}],
     )
 
     analysis = validate_candidate(candidate, request)
 
-    assert (analysis.follow_up, analysis.follow_up_evidence) == (kind, MOVE)
+    assert (analysis.follow_up, analysis.follow_up_evidence) == (kind, phrase)
 
 
 LONG_QUOTE_BODY = "Moved. " + "x" * 161 + " Thanks, Sam and the finance team for the figures."
@@ -1720,9 +1734,9 @@ def test_suggestions_get_what_the_follow_up_leaves_of_the_evidence_budget(
     follow_up: bool, kept: bool
 ) -> None:
     request = make_request(body_text=FOLLOW_BODY)
-    # 134 characters in all (strictly under 80% of 168), less the message's own 40.
+    # Strictly under 80% of the body, less the message's own 40.
     budget = math.ceil(len(FOLLOW_BODY) * 0.8) - 1 - 40
-    quote = FOLLOW_BODY[40 : 40 + budget - len(MOVE) + 1]  # One more than the follow-up leaves.
+    quote = FOLLOW_BODY[41 : 41 + budget - len(MOVE) + 1]  # One more than the follow-up leaves.
     signal: dict[str, object] = (
         {"follow_up": "cancelled", "follow_up_evidence": MOVE} if follow_up else {}
     )

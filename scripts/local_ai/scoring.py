@@ -144,6 +144,9 @@ def _predicted_deadline(analysis: MessageAnalysis) -> str:
 def _deadline_days(analysis: MessageAnalysis) -> Iterable[dt.date]:
     if analysis.deadline_date is not None:
         yield analysis.deadline_date
+    for event in analysis.events:
+        if event.deadline_date is not None:
+            yield event.deadline_date
     for suggestion in analysis.suggestions:
         if suggestion.deadline_date is not None:
             yield suggestion.deadline_date
@@ -192,6 +195,11 @@ def score(message: FixtureMessage, request: AnalysisRequest, outcome: Outcome) -
     """How one outcome compares with its message's labels."""
     expected = message.expected
     analysis = outcome.analysis
+    predicted = (
+        ()
+        if analysis is None
+        else (tuple(event.kind for event in analysis.events) or (analysis.follow_up,))
+    )
     zone = ZoneInfo(request.timezone_name)
     deadline, deadline_time = _deadline_scores(message, analysis, zone)
     matched, unexpected = _match_actions(message, analysis)
@@ -221,7 +229,7 @@ def score(message: FixtureMessage, request: AnalysisRequest, outcome: Outcome) -
         ),
         deadline=deadline,
         deadline_time=deadline_time,
-        follow_up=analysis is not None and analysis.follow_up in expected.follow_ups,
+        follow_up=bool(predicted) and all(kind in expected.follow_ups for kind in predicted),
         expected_actions=None if expected.actions is None else len(expected.actions),
         matched_actions=matched,
         unexpected_actions=unexpected,
@@ -244,7 +252,7 @@ def score(message: FixtureMessage, request: AnalysisRequest, outcome: Outcome) -
         predicted_category=None if analysis is None else analysis.category.value,
         predicted_action_required=None if analysis is None else analysis.action_required,
         predicted_deadline=None if analysis is None else _predicted_deadline(analysis),
-        predicted_follow_up=None if analysis is None else analysis.follow_up.value,
+        predicted_follow_up=",".join(kind.value for kind in predicted) or None,
     )
 
 

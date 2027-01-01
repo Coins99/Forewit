@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     groq_model: str | None = None
     experimental_local_ai: bool = False
     ai_batch_size: int = Field(default=1, ge=1, le=MAX_ANALYSIS_BATCH)
+    ai_early_reuse: bool = True
     ai_body_character_limit: int = Field(default=4_000, ge=1, le=AI_BODY_CHARS_MAX)
     ai_max_output_tokens: int = Field(
         default=4_000, ge=AI_OUTPUT_TOKENS_MIN, le=AI_OUTPUT_TOKENS_MAX

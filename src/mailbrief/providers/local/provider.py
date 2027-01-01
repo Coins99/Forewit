@@ -21,12 +21,16 @@ from pydantic.json_schema import JsonSchemaValue
 
 from mailbrief.domain.analysis import (
     MAX_ANALYSIS_BATCH,
+    MAX_FOLLOW_UPS,
+    MAX_SUGGESTION_STEPS,
+    MAX_SUGGESTIONS,
     AIUsage,
     AnalysisCandidate,
     AnalysisProblem,
     AnalysisRequest,
     AnalysisResponse,
 )
+from mailbrief.ports.dispatch import before_attempt
 from mailbrief.ports.errors import (
     ProviderRequestRejectedError,
     ProviderTimeoutError,
@@ -51,7 +55,8 @@ DEFAULT_TIMEOUT: Final = httpx.Timeout(900.0, connect=10.0)
 # limit (about 1,700 tokens measured in P0-B1) and the answer.
 INSTRUCTION_TOKENS: Final = 2_000
 EMAIL_TOKENS: Final = 2_000
-ANSWER_TOKENS_PER_EMAIL: Final = 600
+# Budget additional output for three independently dated, grounded event records.
+ANSWER_TOKENS_PER_EMAIL: Final = 1_024
 
 UNREACHABLE_MESSAGE: Final = "The local model isn't answering."
 TIMEOUT_MESSAGE: Final = "The local model did not answer in time."
@@ -82,8 +87,7 @@ def local_response_schema() -> JsonSchemaValue:
     properties = result["properties"]
     order = (
         "message_key",
-        "follow_up",
-        "follow_up_evidence",
+        "events",
         "action_required",
         "action_text",
         "actions",
@@ -99,12 +103,14 @@ def local_response_schema() -> JsonSchemaValue:
     if set(order) != set(properties):
         raise ValueError("The local response schema needs updating with the shared contract")
     result["properties"] = {name: properties[name] for name in order}
-    for name, limit in (("evidence", 64), ("follow_up_evidence", 64)):
-        node = properties[name]
-        for branch in node.get("anyOf", [node]):
-            if branch.get("type") == "string":
-                branch["maxLength"] = limit
-    schema["$defs"]["ActionWireResult"]["properties"]["evidence"]["maxLength"] = 64
+    properties["evidence"]["maxLength"] = 64
+    properties["events"]["maxItems"] = MAX_FOLLOW_UPS
+    properties["actions"]["maxItems"] = MAX_SUGGESTIONS
+    for name in ("object_text", "evidence"):
+        schema["$defs"]["EventWireResult"]["properties"][name]["maxLength"] = 64
+    action = schema["$defs"]["ActionWireResult"]["properties"]
+    action["evidence"]["maxLength"] = 64
+    action["steps"]["maxItems"] = MAX_SUGGESTION_STEPS
     return schema
 
 
@@ -277,6 +283,7 @@ class LocalModelProvider:
             headers = (
                 {} if endpoint.api_key is None else {"Authorization": f"Bearer {endpoint.api_key}"}
             )
+            await before_attempt()
             self._requests_sent += 1
             try:
                 return await self._stream(endpoint.url + CHAT_PATH, body, headers)

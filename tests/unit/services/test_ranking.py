@@ -18,6 +18,7 @@ from mailbrief.services.ranking import (
     reason_text,
     score_message,
     select_shortlist,
+    selection_with_overflow,
 )
 from tests.factories import make_message
 
@@ -406,3 +407,29 @@ def test_own_addresses_are_the_primary_plus_the_aliases_casefolded(
     primary: str, aliases: list[str] | None, expected: set[str]
 ) -> None:
     assert own_addresses(primary, aliases) == expected
+
+
+@pytest.mark.parametrize(
+    ("scores", "exclude", "expected"),
+    [((90, 80, 10, 0), (), {"c"}), ((90, 80, 9, 0), (), set()), ((90, 80, 60, 0), ("c",), set())],
+)
+def test_displaced_count_skips_blocked_declined_excluded_and_fillers(
+    scores: tuple[int, ...],
+    exclude: tuple[str, ...],
+    expected: set[str],
+) -> None:
+    ranked = [
+        RankedMessage(message=make_message(provider_message_id=key), score=score, reasons=())
+        for key, score in zip("abcd", scores, strict=True)
+    ]
+    selected, overflow = selection_with_overflow(
+        ranked,
+        include_ids=(),
+        exclude_ids=exclude,
+        limit=1,
+        blocked=frozenset({"a"}),
+        declined=frozenset({"b"}),
+        carried=("d",),
+    )
+    assert selected == [ranked[-1]]
+    assert overflow == expected

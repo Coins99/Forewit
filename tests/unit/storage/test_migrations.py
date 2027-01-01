@@ -1309,8 +1309,8 @@ def test_the_m8_chain_round_trips_with_m7_data(tmp_path: Path) -> None:
         command.upgrade(config, "head")
         assert _earlier_columns(_rows(path, kept), before) == before
         assert _query(path, "PRAGMA foreign_key_check") == []
-        assert ScriptDirectory.from_config(config).get_heads() == ["20261114_0040"]
-        assert _query(path, "SELECT version_num FROM alembic_version") == [("20261114_0040",)]
+        assert ScriptDirectory.from_config(config).get_heads() == ["20261231_0046"]
+        assert _query(path, "SELECT version_num FROM alembic_version") == [("20261231_0046",)]
 
         command.downgrade(config, "20260928_0008")
         assert _rows(path, kept) == before
@@ -1477,7 +1477,7 @@ def test_inbox_checkpoint_upgrade_preserves_project_schema(tmp_path: Path) -> No
     before = _schema(path)
     command.upgrade(config, "head")
     assert "inbox_scan_messages" in table_names(path)
-    assert _query(path, "SELECT version_num FROM alembic_version") == [("20261114_0040",)]
+    assert _query(path, "SELECT version_num FROM alembic_version") == [("20261231_0046",)]
     assert len(_query(path, "PRAGMA foreign_key_list(inbox_scan_messages)")) == 2
     command.check(config)
     command.downgrade(config, "20261014_0016")
@@ -1952,3 +1952,75 @@ def test_owner_records_have_no_account_key_and_receipts_no_key_to_what_they_made
             str(row[2]) for row in connection.execute("PRAGMA foreign_key_list('action_activity')")
         }
     assert activity == {"actions"}
+
+
+def test_populated_0040_keeps_digest_and_decisions_without_new_authority(tmp_path: Path) -> None:
+    from datetime import date
+
+    from mailbrief.services.proposals import ProposalService
+    from mailbrief.storage.repositories import DigestRepository
+
+    path = tmp_path / "before-recovery.sqlite3"
+    config = _alembic_config(path)
+    command.upgrade(config, "20261114_0040")
+    _seed_before_actions(path)
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(
+            "INSERT INTO ai_consents(account_id,provider,disclosure_version,granted_at_utc) "
+            "VALUES(1,'groq','1','2026-09-25 00:00:00')"
+        )
+        connection.execute(
+            "INSERT INTO actions(public_id,title,ownership,status,created_at_utc,updated_at_utc) "
+            "VALUES('0c5e2c1d-6b8e-4f55-9d0e-2a7f3b9c1e44','Approve it','mine','open',"
+            "'2026-09-27 00:00:00','2026-09-27 00:00:00')"
+        )
+        connection.execute(
+            "INSERT INTO action_sources(action_id,message_id,provider_message_id,subject,"
+            "sender_address,web_link,received_at_utc,provider,provider_account_id,"
+            "provider_thread_id) "
+            "VALUES(1,1,'message-1','Subject','sender@example.com','https://example.com',"
+            "'2026-09-25 00:00:00','gmail','account-1','thread-1')"
+        )
+        connection.executemany(_PROPOSAL, [(1, "cancelled"), (1, "delivered")])
+        connection.execute("UPDATE action_proposals SET provider_thread_id='thread-1'")
+        connection.execute(
+            "UPDATE action_proposals SET state='dismissed', "
+            "decided_at_utc='2026-09-30 13:00:00' WHERE id=2"
+        )
+        connection.commit()
+    kept = (*_OLD_ROWS, "ai_consents", "actions", "action_sources", "action_proposals")
+    before = _rows(path, kept)
+    counts = {name: len(rows) for name, rows in before.items()}
+    assert counts == {**dict.fromkeys(kept, 1), "action_proposals": 2}
+
+    command.upgrade(config, "head")
+    after = _rows(path, kept)
+    assert {name: len(rows) for name, rows in after.items()} == counts
+    assert _earlier_columns(after, before) == before
+    assert _query(path, "SELECT grant_epoch,auto_send_limit FROM ai_consents") == [(1, 0)]
+    assert _query(path, "SELECT deadline_confirmed_at_utc FROM action_sources") == [(None,)]
+    assert _query(path, "SELECT generation,derivation_state FROM digests") == [(None, None)]
+    assert _query(path, "SELECT basis_revision,state FROM action_proposals ORDER BY id") == [
+        (None, "pending"),
+        (None, "dismissed"),
+    ]
+    assert _query(path, "PRAGMA foreign_key_check") == []
+
+    async def read() -> None:
+        database = Database.from_path(path)
+        try:
+            async with database.session() as session:
+                digest = await DigestRepository(session).get_for_account_date(
+                    "me@example.com", date(2026, 9, 25)
+                )
+                assert digest is not None and digest.coverage is not None
+                assert digest.coverage.analyzed == 1
+                assert [(item.message_key, item.summary) for item in digest.items] == [
+                    ("message-1", "Approve the proposal.")
+                ]
+                assert not await ProposalService(session).pending()
+        finally:
+            await database.dispose()
+
+    asyncio.run(read())

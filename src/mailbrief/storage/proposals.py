@@ -4,22 +4,37 @@ Rows change only through ORM objects, never bulk statements. actions.py imports 
 so it must never import actions.py.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 
-from pydantic import HttpUrl
-from sqlalchemy import ColumnElement, and_, select
+from pydantic import Field, HttpUrl
+from sqlalchemy import ColumnElement, and_, exists, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.domain.actions import ActionProposal, ActionStatus, DeadlineOrigin, ProposalState
-from mailbrief.domain.analysis import FollowUpKind, TargetReason
+from mailbrief.domain.analysis import (
+    ANALYSIS_SCHEMA_VERSION,
+    FollowUpKind,
+    MessageAnalysis,
+    TargetReason,
+)
+from mailbrief.domain.common import DomainModel, new_public_id
+from mailbrief.domain.preferences import sender_excluded
 from mailbrief.storage.database import sorted_batches
+from mailbrief.storage.follow_ups import unpack_events
 from mailbrief.storage.tables import (
     AccountTable,
     ActionProposalTable,
     ActionSourceTable,
     ActionTable,
+    AIConsentTable,
+    AnalysisTable,
+    DigestItemTable,
+    MessageTable,
+    OwnerPreferencesTable,
+    ThreadCoverageTable,
     deadline_values,
 )
 
@@ -66,8 +81,128 @@ class ThreadSource:
 
     action: ActionTable
     thread_id: str
-    provider_message_id: str
-    received_at_utc: datetime
+    source: ActionSourceTable
+
+    @property
+    def provider_message_id(self) -> str:
+        return self.source.provider_message_id
+
+    @property
+    def received_at_utc(self) -> datetime:
+        return self.source.received_at_utc
+
+
+class ThreadBasis(DomainModel):
+    """Candidate identities, revisions, source set and committed provider observations."""
+
+    revisions: dict[str, int]
+    sources: str
+    generation: int
+    complete: bool
+
+
+class ProposalBasis(DomainModel):
+    """Snapshot from before asynchronous analysis. No task text or message bodies."""
+
+    generation: str = Field(default_factory=new_public_id)
+    account_id: int
+    scope: str
+    policy: str = ANALYSIS_SCHEMA_VERSION
+    preferences_revision: int
+    grants: dict[str, int]
+    threads: dict[str, ThreadBasis]
+
+
+# Keep the account's current exclusions in the same read as its proposals.
+# Filtering with the domain matcher preserves Unicode and subdomain semantics.
+_EXCLUSIONS = select(OwnerPreferencesTable.excluded_senders_json).scalar_subquery()
+
+
+def _excluded(sender: str, rules: list[str] | None) -> bool:
+    if rules is None:
+        return False
+    return (
+        not isinstance(rules, list)
+        or not all(isinstance(rule, str) for rule in rules)
+        or sender_excluded(sender, rules)
+    )
+
+
+def _unchanged_support(
+    proposal: ActionProposalTable, previous: AnalysisTable | None, new: MessageAnalysis
+) -> bool:
+    """Resolve the original event, including its object even when quoted separately."""
+    if previous is None or previous.output_version != proposal.output_version:
+        return False
+    try:
+        events, _, _ = unpack_events(previous.events_json, previous.evidence)
+    except (ValueError, TypeError):
+        return False
+    matched = [
+        event
+        for event in events
+        if event.kind.value == proposal.kind and event.evidence == proposal.evidence
+    ]
+    return len(matched) == 1 and matched[0] in new.events
+
+
+def _current() -> tuple[ColumnElement[bool], ...]:
+    """One gate shared by all pending views, Apply and Dismiss."""
+    p = ActionProposalTable
+    matching_output = exists().where(
+        AnalysisTable.id == p.basis_analysis_id,
+        AnalysisTable.message_id == p.message_id,
+        AnalysisTable.output_version == p.output_version,
+    )
+    aliases = func.json_each(AccountTable.account_addresses).table_valued("value")
+    sender = func.lower(func.trim(p.sender_address))
+    own_alias = (
+        exists()
+        .select_from(aliases)
+        .where(func.lower(func.trim(aliases.c.value)) == sender)
+        .correlate(AccountTable, p)
+    )
+    scope_exists = (
+        exists()
+        .where(
+            AccountTable.provider == p.provider,
+            AccountTable.provider_account_id == p.provider_account_id,
+            func.lower(func.trim(AccountTable.email_address)) != sender,
+            ~own_alias,
+        )
+        .correlate(p)
+    )
+    source_exists = exists().where(
+        ActionSourceTable.action_id == p.action_id,
+        ActionSourceTable.provider == p.provider,
+        ActionSourceTable.provider_account_id == p.provider_account_id,
+        ActionSourceTable.provider_thread_id == p.provider_thread_id,
+        ActionSourceTable.received_at_utc < p.received_at_utc,
+    )
+    incomplete = (
+        exists()
+        .where(
+            AccountTable.provider == p.provider,
+            AccountTable.provider_account_id == p.provider_account_id,
+            ThreadCoverageTable.account_id == AccountTable.id,
+            ThreadCoverageTable.thread_id == p.provider_thread_id,
+            ThreadCoverageTable.complete.is_(False),
+        )
+        .correlate(p)
+    )
+    return (
+        *_live_open(),
+        p.basis_revision == ActionTable.revision,
+        p.basis_policy == ANALYSIS_SCHEMA_VERSION,
+        p.blocked_by.is_(None),
+        p.superseded_by.is_(None),
+        p.source_removed.is_(False),
+        scope_exists,
+        source_exists,
+        ~incomplete,
+        # An ordinary cache eviction leaves the deliberately retained snapshot usable.
+        or_(p.message_id.is_(None), p.basis_analysis_id.is_(None), matching_output),
+    )
 
 
 def _live_open() -> tuple[ColumnElement[bool], ...]:
@@ -82,13 +217,109 @@ class ProposalRepository:
         self._session = session
 
     async def get(self, proposal_id: int) -> ActionProposalTable | None:
-        return await self._session.get(ActionProposalTable, proposal_id)
+        return await self._session.get(ActionProposalTable, proposal_id, populate_existing=True)
 
     def add(self, row: ActionProposalTable) -> None:
         self._session.add(row)
 
-    async def delete(self, row: ActionProposalTable) -> None:
-        await self._session.delete(row)
+    async def serialize(self) -> None:
+        # The SQLite driver does not begin a physical transaction for a SELECT.
+        # Reserve its single writer before reading mutable decision inputs. A false
+        # predicate acquires that lock without changing any data, even on first use.
+        await self._session.execute(
+            update(ThreadCoverageTable)
+            .where(false())
+            .values(generation=ThreadCoverageTable.generation)
+        )
+
+    async def current(self, proposal_id: int) -> bool:
+        result = await self._session.execute(
+            select(ActionProposalTable.sender_address, _EXCLUSIONS)
+            .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
+            .where(ActionProposalTable.id == proposal_id, *_current())
+        )
+        row = result.one_or_none()
+        return row is not None and not _excluded(row[0], row[1])
+
+    async def capture(self, account: AccountTable, thread_ids: set[str]) -> ProposalBasis:
+        sources = await self.thread_sources(
+            account.provider, account.provider_account_id, thread_ids
+        )
+        revisions: dict[str, dict[str, int]] = {key: {} for key in thread_ids}
+        source_keys: dict[str, list[tuple[str, str, str]]] = {key: [] for key in thread_ids}
+        for source in sources:
+            action = source.action
+            revisions[source.thread_id][action.public_id] = action.revision
+            source_keys[source.thread_id].append(
+                (action.public_id, source.provider_message_id, source.received_at_utc.isoformat())
+            )
+        grants = await self._session.execute(
+            select(AIConsentTable.id, AIConsentTable.grant_epoch).where(
+                AIConsentTable.account_id == account.id, AIConsentTable.revoked_at_utc.is_(None)
+            )
+        )
+        coverage: dict[str, ThreadCoverageTable] = {}
+        for chunk in sorted_batches(thread_ids):
+            states = await self._session.scalars(
+                select(ThreadCoverageTable)
+                .where(
+                    ThreadCoverageTable.account_id == account.id,
+                    ThreadCoverageTable.thread_id.in_(chunk),
+                )
+                .execution_options(populate_existing=True)
+            )
+            coverage.update({row.thread_id: row for row in states})
+        revision = await self._session.scalar(select(OwnerPreferencesTable.revision))
+        return ProposalBasis(
+            account_id=account.id,
+            preferences_revision=revision or 0,
+            scope=sha256(
+                repr((account.provider, account.provider_account_id)).encode()
+            ).hexdigest(),
+            grants={str(key): epoch for key, epoch in grants},
+            threads={
+                key: ThreadBasis(
+                    revisions=revisions[key],
+                    sources=sha256(repr(source_keys[key]).encode()).hexdigest(),
+                    generation=coverage[key].generation if key in coverage else 0,
+                    complete=coverage[key].complete if key in coverage else True,
+                )
+                for key in thread_ids
+            },
+        )
+
+    async def history(
+        self, account: AccountTable, thread_ids: set[str]
+    ) -> list[ActionProposalTable]:
+        rows: list[ActionProposalTable] = []
+        for chunk in sorted_batches(thread_ids):
+            rows.extend(
+                await self._session.scalars(
+                    select(ActionProposalTable)
+                    .where(
+                        ActionProposalTable.provider == account.provider,
+                        ActionProposalTable.provider_account_id == account.provider_account_id,
+                        ActionProposalTable.provider_thread_id.in_(chunk),
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            )
+        return rows
+
+    async def replies(self, account_id: int, thread_ids: set[str]) -> list[MessageTable]:
+        rows: list[MessageTable] = []
+        for chunk in sorted_batches(thread_ids):
+            rows.extend(
+                await self._session.scalars(
+                    select(MessageTable)
+                    .where(
+                        MessageTable.account_id == account_id,
+                        MessageTable.conversation_id.in_(chunk),
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            )
+        return rows
 
     async def thread_sources(
         self, provider: str, provider_account_id: str, thread_ids: Iterable[str]
@@ -97,12 +328,7 @@ class ProposalRepository:
         found: list[ThreadSource] = []
         for chunk in sorted_batches(thread_ids):
             result = await self._session.execute(
-                select(
-                    ActionTable,
-                    ActionSourceTable.provider_thread_id,
-                    ActionSourceTable.provider_message_id,
-                    ActionSourceTable.received_at_utc,
-                )
+                select(ActionTable, ActionSourceTable)
                 .join(ActionSourceTable, ActionSourceTable.action_id == ActionTable.id)
                 .where(
                     *_live_open(),
@@ -111,10 +337,11 @@ class ProposalRepository:
                     ActionSourceTable.provider_thread_id.in_(chunk),
                 )
                 .order_by(ActionTable.id, ActionSourceTable.id)
+                .execution_options(populate_existing=True)
             )
-            for action, thread_id, message_id, received in result.tuples():
-                assert thread_id is not None
-                found.append(ThreadSource(action, thread_id, message_id, received))
+            for action, source in result.tuples():
+                assert source.provider_thread_id is not None
+                found.append(ThreadSource(action, source.provider_thread_id, source))
         return found
 
     async def sources_among(
@@ -156,25 +383,95 @@ class ProposalRepository:
                 found.setdefault(message_id, set()).add(action_id)
         return found
 
-    async def for_actions_and_messages(
-        self, action_ids: Iterable[int], provider_message_ids: Iterable[str]
-    ) -> dict[tuple[int, str], list[ActionProposalTable]]:
-        """Proposals in any state for these actions and emails, by (action ID, email)."""
-        message_batches = list(sorted_batches(provider_message_ids))
-        found: dict[tuple[int, str], list[ActionProposalTable]] = {}
+    async def collisions(
+        self, account: AccountTable, action_ids: Iterable[int], provider_message_ids: Iterable[str]
+    ) -> set[tuple[int, str]]:
+        """Refuse a legacy action/message key owned by a different scope.
+
+        The original uniqueness constraint predates provider-account scoping.
+        Never load, modify or expose the other account's proposal payload.
+        """
+        messages = list(sorted_batches(provider_message_ids))
+        found: set[tuple[int, str]] = set()
+        p = ActionProposalTable
         for chunk in sorted_batches(action_ids):
-            for messages in message_batches:
-                result = await self._session.scalars(
-                    select(ActionProposalTable)
-                    .where(
-                        ActionProposalTable.action_id.in_(chunk),
-                        ActionProposalTable.provider_message_id.in_(messages),
+            for keys in messages:
+                result = await self._session.execute(
+                    select(p.action_id, p.provider_message_id).where(
+                        p.action_id.in_(chunk),
+                        p.provider_message_id.in_(keys),
+                        or_(
+                            p.provider != account.provider,
+                            p.provider_account_id != account.provider_account_id,
+                        ),
                     )
-                    .order_by(ActionProposalTable.id)
                 )
-                for row in result:
-                    found.setdefault((row.action_id, row.provider_message_id), []).append(row)
+                found.update(result.tuples())
         return found
+
+    async def reconcile_outputs(
+        self, outputs: Mapping[int, tuple[int, int, MessageAnalysis]]
+    ) -> None:
+        """Retire changed support under the analysis or saved digest's writer lock.
+
+        Another input hash creates a separate analysis row. The existence of the
+        old row alone cannot authorize a previously displayed decision.
+        """
+        p = ActionProposalTable
+        for chunk in sorted_batches(outputs):
+            found = await self._session.execute(
+                select(p, MessageTable.id, AnalysisTable)
+                .select_from(p)
+                .join(
+                    AccountTable,
+                    and_(
+                        AccountTable.provider == p.provider,
+                        AccountTable.provider_account_id == p.provider_account_id,
+                    ),
+                )
+                .join(
+                    MessageTable,
+                    and_(
+                        MessageTable.account_id == AccountTable.id,
+                        MessageTable.provider_message_id == p.provider_message_id,
+                    ),
+                )
+                .outerjoin(
+                    AnalysisTable,
+                    and_(
+                        AnalysisTable.id == p.basis_analysis_id,
+                        AnalysisTable.message_id == p.message_id,
+                    ),
+                )
+                .where(MessageTable.id.in_(chunk), p.superseded_by.is_(None))
+                .execution_options(populate_existing=True)
+            )
+            for row, message_id, previous in found:
+                analysis_id, version, analysis = outputs[message_id]
+                if row.message_id == message_id and row.basis_analysis_id == analysis_id:
+                    if row.output_version == version:
+                        continue
+                elif _unchanged_support(row, previous, analysis):
+                    continue
+                # Preserve the decision and lifetime slot. Never redirect a stale
+                # Apply callback at a different deadline using the same proposal ID.
+                row.superseded_by = row.provider_message_id
+
+    async def needs_review(self, digest_id: int) -> bool:
+        """A changed pending decision needs review. Applied and dismissed ones stay quiet."""
+        p = ActionProposalTable
+        return bool(
+            await self._session.scalar(
+                select(
+                    exists().where(
+                        DigestItemTable.digest_id == digest_id,
+                        DigestItemTable.message_id == p.message_id,
+                        p.state == ProposalState.PENDING.value,
+                        p.superseded_by == p.provider_message_id,
+                    )
+                )
+            )
+        )
 
     async def pending_for_actions(
         self, action_ids: Sequence[int]
@@ -182,35 +479,49 @@ class ProposalRepository:
         """Pending proposals of these actions, oldest first, by action ID."""
         found: dict[int, list[ActionProposalTable]] = {}
         for chunk in sorted_batches(action_ids):
-            result = await self._session.scalars(
-                select(ActionProposalTable)
+            result = await self._session.execute(
+                select(ActionProposalTable, _EXCLUSIONS)
+                .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
                 .where(
+                    *_current(),
                     ActionProposalTable.action_id.in_(chunk),
                     ActionProposalTable.state == ProposalState.PENDING.value,
                 )
                 .order_by(ActionProposalTable.action_id, ActionProposalTable.id)
+                .execution_options(populate_existing=True)
             )
-            for row in result:
-                found.setdefault(row.action_id, []).append(row)
+            for row, rules in result:
+                if not _excluded(row.sender_address, rules):
+                    found.setdefault(row.action_id, []).append(row)
         return found
 
     async def pending(self, limit: int) -> list[PendingRow]:
         """Pending proposals of live, open actions, newest first, with each action's public
         ID, title, revision and deadline origin."""
-        result = await self._session.execute(
+        result = await self._session.stream(
             select(
                 ActionProposalTable,
                 ActionTable.public_id,
                 ActionTable.title,
                 ActionTable.revision,
                 ActionTable.deadline_origin,
+                _EXCLUSIONS,
             )
             .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
-            .where(ActionProposalTable.state == ProposalState.PENDING.value, *_live_open())
+            .where(ActionProposalTable.state == ProposalState.PENDING.value, *_current())
             .order_by(ActionProposalTable.created_at_utc.desc(), ActionProposalTable.id.desc())
-            .limit(limit)
+            .execution_options(populate_existing=True, yield_per=min(limit, 100))
         )
-        return list(result.tuples())
+        found: list[PendingRow] = []
+        try:
+            async for row, public_id, title, revision, origin, rules in result:
+                if not _excluded(row.sender_address, rules):
+                    found.append((row, public_id, title, revision, origin))
+                    if len(found) == limit:
+                        break
+        finally:
+            await result.close()
+        return found
 
     async def pending_for_messages(
         self, provider: str, account_email: str, provider_message_ids: Iterable[str]
@@ -226,6 +537,7 @@ class ProposalRepository:
                     ActionTable.title,
                     ActionTable.revision,
                     ActionTable.deadline_origin,
+                    _EXCLUSIONS,
                 )
                 .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
                 .join(
@@ -240,9 +552,14 @@ class ProposalRepository:
                     AccountTable.email_address == account_email,
                     ActionProposalTable.provider_message_id.in_(chunk),
                     ActionProposalTable.state == ProposalState.PENDING.value,
-                    *_live_open(),
+                    *_current(),
                 )
                 .order_by(ActionProposalTable.id)
+                .execution_options(populate_existing=True)
             )
-            found.extend(result.tuples())
+            found.extend(
+                (row, public_id, title, revision, origin)
+                for row, public_id, title, revision, origin, rules in result
+                if not _excluded(row.sender_address, rules)
+            )
         return found

@@ -52,6 +52,7 @@ def test_metadata_contains_all_initial_tables() -> None:
     assert set(Base.metadata.tables) == {
         "accounts",
         "messages",
+        "thread_coverage",
         "analyses",
         "digests",
         "digest_items",

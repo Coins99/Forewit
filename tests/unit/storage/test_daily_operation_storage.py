@@ -277,3 +277,23 @@ async def test_a_brief_keeps_its_deferred_count(session: AsyncSession) -> None:
     )
     assert again.deferred_count == 0
     assert DigestRepository.to_domain(again, [], owner.email_address).coverage is None
+
+
+async def test_same_instant_regrant_and_cap_changes_rotate_authority(session: AsyncSession) -> None:
+    owner = await account(session)
+    repo = ConsentRepository(session)
+    granted = await repo.grant(owner.id, "groq", "1", AT)
+    first = granted.grant_epoch
+    await repo.set_auto_send(owner.id, "groq", "1", 5, AT)
+    capped = granted.grant_epoch
+    await repo.revoke_all(owner.id, "groq", AT)
+    await session.commit()
+    again = await repo.grant(owner.id, "groq", "1", AT)
+    assert first < capped < again.grant_epoch - 1
+    assert again.auto_send_limit == 0
+    # Simulate a mode switch clearing the auto permission via ORM.
+    await repo.set_auto_send(owner.id, "groq", "1", 5, AT)
+    before_clear = again.grant_epoch
+    again.auto_send_limit = 0
+    await session.commit()
+    assert again.grant_epoch > before_clear

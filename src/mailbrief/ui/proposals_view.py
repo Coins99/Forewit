@@ -57,6 +57,8 @@ def effect_text(proposal: ActionProposal, zone: ZoneInfo, *, today: date) -> str
     """
     if proposal.kind is FollowUpKind.NEW_DEADLINE:
         due = deadline_text(proposal, zone, today=today)
+        if due and proposal.deadline_date == today and proposal.deadline_at_utc is None:
+            due = f"today ({due})"
         if proposal.replaces_owner_deadline:
             return "Replace your deadline" if due is None else f"Replace your deadline with {due}"
         return "Set the deadline" if due is None else f"Set the deadline to {due}"

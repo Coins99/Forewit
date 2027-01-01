@@ -74,16 +74,17 @@ async def test_backup_verify_and_portable_export(
     await dialog.backup()
     assert archive.is_file()
     dialog.zone = ZoneInfo("Asia/Tokyo")
-    dialog.today = lambda: date(2026, 10, 10)
-    await dialog.verify()
     created = inspect_backup(archive).created_at_utc
-    assert (
-        dialog.status.text()
-        == f"Valid backup from {moment_text(created, dialog.zone, today=date(2026, 10, 10))}."
-    )
-    dialog.today = lambda: date(2027, 1, 4)  # In another year the year is named.
+    year = created.astimezone(dialog.zone).year
+    same_year = date(year, 10, 10)
+    dialog.today = lambda: same_year
     await dialog.verify()
-    assert f", {created.astimezone(dialog.zone).year}," in dialog.status.text()
+    assert dialog.status.text() == (
+        f"Valid backup from {moment_text(created, dialog.zone, today=same_year)}."
+    )
+    dialog.today = lambda: date(year + 1, 1, 4)  # In another year the year is named.
+    await dialog.verify()
+    assert f", {year}," in dialog.status.text()
     choose.return_value = tmp_path / "writing.json"
     await dialog.export()
     payload = json.loads((tmp_path / "writing.json").read_text(encoding="utf-8"))

@@ -963,6 +963,8 @@ def _review_line(result: BriefRunResult) -> str:
     refresh a carried message, otherwise how many new messages are ready."""
     if result.needs_review:
         return needs_review_sentence(result.unrefreshed, result.ready)
+    if result.sync.overflow_count and not result.ready:
+        return "No new messages selected."
     return _ready_line(result.ready)
 
 
@@ -1024,6 +1026,8 @@ def _print_result(result: BriefRunResult, *, model: str) -> None:
     if coverage is not None or result.ai_calls > 0:
         print(_ai_line(result, model=model))
     print(_outcome(result))
+    if result.sync.overflow_count and result.status is not BriefStatus.CANCELLED:
+        print(f"{result.sync.overflow_notice} Use Sync and review.")
     # A partial brief still explains why the new messages failed (e.g. a wrong API key), and
     # so does an automatic run that wrote no brief because a carried message failed.
     partial_reason = _AI_ERROR_MESSAGES.get(result.error_code or "")
@@ -1121,6 +1125,8 @@ def _print_items(
     for item in digest.items:
         print(f"{item.position + 1}. [{item.section.value}] {item.sender.address}: {item.subject}")
         print(f"   {item.summary}")
+        if item.clarification:
+            print(f"   {item.clarification}")
         for link in (links or {}).get(item.message_key, ()):
             if not link.is_source:
                 print(f"   Continues: {_terminal_safe(link.title)} ({link.public_id})")
@@ -1235,6 +1241,8 @@ async def brief(
         return _brief_exit_code(result)
     _print_result(result, model=model)
     _print_threads(result.sync)
+    if result.derivation == "failed":
+        print("Action updates need review. Reopen this brief to retry.")
     created = result.proposals_created
     if created:
         print(f"Proposed {created} {'update' if created == 1 else 'updates'} to your actions.")
@@ -1565,16 +1573,16 @@ async def _proposals_command(
             print(_proposal_line(proposal, zone))
         return 0
     assert proposal_id is not None
-    proposal = await service.get(proposal_id)
-    if proposal.state is not ProposalState.PENDING:
-        print(_PROPOSAL_DECIDED)
-        return 3
-    if action == "dismiss-proposal":
-        await service.dismiss(proposal_id)
-        print(f"Dismissed P{proposal_id}; it won't be proposed again.")
-        return 0
-    before = await ActionService(session).get(proposal.action_public_id)
     try:
+        proposal = await service.get(proposal_id)
+        if proposal.state is not ProposalState.PENDING:
+            print(_PROPOSAL_DECIDED)
+            return 3
+        if action == "dismiss-proposal":
+            await service.dismiss(proposal_id)
+            print(f"Dismissed P{proposal_id}; it won't be proposed again.")
+            return 0
+        before = await ActionService(session).get(proposal.action_public_id)
         after = await service.apply(proposal_id, before.revision)
     except ActionConflictError as exc:
         print(str(exc))  # Static, such as an action that is no longer open.

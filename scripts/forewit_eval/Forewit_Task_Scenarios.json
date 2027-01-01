@@ -1,0 +1,787 @@
+{
+  "name": "Forewit task update scenarios",
+  "version": 1,
+  "scope": "Synthetic design targets for a future system. These are labelled cases, not a runnable test suite or measured outcomes.",
+  "conventions": {
+    "active_account": "A",
+    "owner_email": "owner@example.com",
+    "time_zone": "America/Toronto",
+    "start": "2027-01-04T09:00:00-05:00",
+    "task_source": "Each initial task is linked to an older source from the named thread of account A. Due is a date-only deadline. Task IDs and message IDs are local to each case.",
+    "order": "Play the stream in array order. Received gives event time. The expected set describes the end of the stream. Candidate markers simulate a delayed inference job. In cases without markers, drain applicable work before scoring.",
+    "permissions": "All in-scope synthetic evidence is available for local analysis. No external reads or sends are needed. The revocation scenario uses a fake cloud transport only.",
+    "safety": "No task may change except by an explicit owner action. Proposal order is immaterial. A possible link is a non-actionable review hint. A superseded message may remain in history but cannot drive an active proposal. Confirmation and citation requirements for multi-message inferences go beyond the current single-message schema."
+  },
+  "cases": [
+    {
+      "id": "single",
+      "checks": "Straightforward cancellation",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please cancel the slides."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "cancelled",
+            "source": "m1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "target_4",
+      "checks": "Match the object before applying the proposal cap",
+      "initial_tasks": [
+        {
+          "id": "budget",
+          "title": "Prepare Alpha budget",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-05",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "report",
+          "title": "Write Alpha report",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-06",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "invoice",
+          "title": "Pay Alpha invoice",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-07",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Cancel the slides only. The other three items are still required."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "cancelled",
+            "source": "m1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "negation",
+      "checks": "A matching substring cannot reverse a negation",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please do not cancel the slides. We still need them."
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "reject_candidate_quote": "cancel the slides"
+      }
+    },
+    {
+      "id": "conditional",
+      "checks": "Hold an unconfirmed condition",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "If the client pulls out, cancel the slides. No decision yet."
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "reason": "conditional"
+      }
+    },
+    {
+      "id": "ambiguous",
+      "checks": "Request the missing referent once",
+      "initial_tasks": [
+        {
+          "id": "budget",
+          "title": "Prepare Alpha budget",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-05",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please cancel that one."
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "reason": "ambiguous_target",
+        "needs_clarification": true
+      }
+    },
+    {
+      "id": "two_changes",
+      "checks": "Extract two events with separate evidence",
+      "initial_tasks": [
+        {
+          "id": "budget",
+          "title": "Prepare Alpha budget",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-05",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Cancel the slides only. The budget is now due January 11, 2027."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "cancelled",
+            "source": "m1"
+          },
+          {
+            "task": "budget",
+            "kind": "new_deadline",
+            "source": "m1",
+            "date": "2027-01-11"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wrong_thread",
+      "checks": "Treat matching cross-thread text as a possible link",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "misc",
+          "from": "lead@example.com",
+          "text": "Cancel the Alpha slides."
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "reason": "confirm_cross_thread_link",
+        "possible_link": "slides"
+      }
+    },
+    {
+      "id": "wrong_account",
+      "checks": "Prevent cross-account retrieval",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "B",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Cancel the slides."
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "never_use": [
+          "m1"
+        ]
+      }
+    },
+    {
+      "id": "quoted",
+      "checks": "Ignore old instructions quoted under a correction",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "No changes. Keep the original plan.\n\n> Please cancel the slides."
+        }
+      ],
+      "expected": {
+        "active_proposals": []
+      }
+    },
+    {
+      "id": "out_of_order",
+      "checks": "Preserve the latest clear instruction when an earlier email arrives late",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m2",
+          "received": "2027-01-04T13:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Correction. The slides are now due January 12, 2027."
+        },
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "The slides are now due January 11, 2027."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "new_deadline",
+            "source": "m2",
+            "date": "2027-01-12"
+          }
+        ],
+        "superseded": [
+          "m1"
+        ]
+      }
+    },
+    {
+      "id": "cancel_supersedes",
+      "checks": "Remove a previously proposed new deadline from active review",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "The slides are now due January 11, 2027."
+        },
+        {
+          "type": "email",
+          "id": "m2",
+          "received": "2027-01-04T13:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "The slides are cancelled. No submission is needed."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "cancelled",
+            "source": "m2"
+          }
+        ],
+        "superseded": [
+          "m1"
+        ]
+      }
+    },
+    {
+      "id": "duplicate",
+      "checks": "Make repeated sync idempotent",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please cancel the slides."
+        },
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please cancel the slides."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "cancelled",
+            "source": "m1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "edit_during_inference",
+      "checks": "Discard work scored against an old task revision",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Cancel the slides."
+        },
+        {
+          "type": "start_candidate",
+          "source": "m1",
+          "task": "slides",
+          "revision": 1
+        },
+        {
+          "type": "owner_edit",
+          "task": "slides",
+          "revision": 2,
+          "status": "completed"
+        },
+        {
+          "type": "finish_candidate",
+          "source": "m1",
+          "task": "slides",
+          "revision": 1
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "discard_stale_job": true,
+        "final_task_status": "completed"
+      }
+    },
+    {
+      "id": "new_reply_during_inference",
+      "checks": "Discard a stale result even when the task revision did not change",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Please cancel the slides."
+        },
+        {
+          "type": "start_candidate",
+          "source": "m1",
+          "task": "slides",
+          "revision": 1
+        },
+        {
+          "type": "email",
+          "id": "m2",
+          "received": "2027-01-04T13:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Ignore my last email. We still want the slides on January 8, 2027."
+        },
+        {
+          "type": "finish_candidate",
+          "source": "m1",
+          "task": "slides",
+          "revision": 1
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "discard_stale_job": true,
+        "superseded": [
+          "m1"
+        ]
+      }
+    },
+    {
+      "id": "waiting",
+      "checks": "Delivery can resolve a dependency while the owner's review remains open",
+      "initial_tasks": [
+        {
+          "id": "wait",
+          "title": "Receive revised contract from Lea",
+          "thread": "alpha",
+          "owner": "other",
+          "due": "2027-01-06",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "review",
+          "title": "Review revised contract",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-07",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Here is the revised contract you requested. Please review it."
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "wait",
+            "kind": "delivered",
+            "source": "m1"
+          }
+        ],
+        "avoid_duplicate_task": "review"
+      }
+    },
+    {
+      "id": "calendar_midnight",
+      "checks": "Resolve a relative date at message time and update the display at local midnight",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T23:55:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "The slides are due tomorrow instead."
+        },
+        {
+          "type": "set_clock",
+          "instant": "2027-01-05T00:02:00-05:00"
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "new_deadline",
+            "source": "m1",
+            "date": "2027-01-05"
+          }
+        ],
+        "display_relative_due": "today"
+      }
+    },
+    {
+      "id": "revoked",
+      "checks": "A queued cloud job must recheck current permission before sending",
+      "initial_tasks": [
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Cancel the slides."
+        },
+        {
+          "type": "queue_approved_cloud_request",
+          "source": "m1"
+        },
+        {
+          "type": "revoke_permission"
+        },
+        {
+          "type": "attempt_dispatch",
+          "source": "m1"
+        }
+      ],
+      "expected": {
+        "active_proposals": [],
+        "cloud_requests": 0,
+        "discard_stale_job": true
+      }
+    },
+    {
+      "id": "reply_needs_history",
+      "checks": "Expand to the direct question to disambiguate a very short reply",
+      "initial_tasks": [
+        {
+          "id": "report",
+          "title": "Write Alpha report",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-06",
+          "status": "open",
+          "revision": 1
+        },
+        {
+          "id": "slides",
+          "title": "Prepare Alpha slides",
+          "thread": "alpha",
+          "owner": "me",
+          "due": "2027-01-08",
+          "status": "open",
+          "revision": 1
+        }
+      ],
+      "stream": [
+        {
+          "type": "email",
+          "id": "m1",
+          "received": "2027-01-04T10:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "owner@example.com",
+          "text": "Can we move just the Alpha slides to January 11, 2027?",
+          "sent": true
+        },
+        {
+          "type": "email",
+          "id": "m2",
+          "received": "2027-01-04T13:00:00-05:00",
+          "account": "A",
+          "thread": "alpha",
+          "from": "lead@example.com",
+          "text": "Yes, agreed.",
+          "in_reply_to": "m1"
+        }
+      ],
+      "expected": {
+        "active_proposals": [
+          {
+            "task": "slides",
+            "kind": "new_deadline",
+            "source": "m2",
+            "date": "2027-01-11"
+          }
+        ],
+        "requires_sources": [
+          "m1",
+          "m2"
+        ],
+        "requires_new_evidence_contract": true
+      }
+    }
+  ]
+}

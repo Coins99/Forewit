@@ -35,7 +35,7 @@ from mailbrief.providers.local.provider import (
     to_response,
 )
 from mailbrief.providers.local.transport import LoopbackGuard
-from tests.unit.providers.groq.groq_fixtures import wire_result
+from tests.unit.providers.groq.groq_fixtures import full_result, wire_result
 
 BASE = "http://127.0.0.1:8091"
 CHAT = BASE + "/v1/chat/completions"
@@ -151,9 +151,51 @@ def test_local_generation_limits_preserve_the_shared_contract_without_mutating_i
     assert result["required"] == original["required"]
     order = list(result["properties"])
     assert order.index("action_required") < order.index("category")
-    assert order.index("follow_up") < order.index("category")
+    assert order.index("events") < order.index("category")
+    assert result["properties"]["events"]["maxItems"] == 3
+    assert result["properties"]["actions"]["maxItems"] == 5
+    assert local["$defs"]["ActionWireResult"]["properties"]["steps"]["maxItems"] == 5
+    assert local["$defs"]["EventWireResult"]["properties"]["evidence"]["maxLength"] == 64
     assert result["properties"]["evidence"]["maxLength"] == 64
     assert local["$defs"]["ActionWireResult"]["properties"]["evidence"]["maxLength"] == 64
+
+
+async def test_full_event_and_action_result_survives_a_local_stream(
+    respx_mock: respx.MockRouter,
+) -> None:
+    request = make_request()
+    full = full_result(request.message_key)
+    content = json.dumps({"results": [full]})
+    route = respx_mock.post(CHAT).respond(content=_stream(*_content_chunks(content)))
+    async with provider(max_output_tokens=answer_tokens(1)) as model:
+        (candidate,) = (await model.analyze([request])).candidates
+    assert [e.object_text for e in candidate.events] == ["slides", "budget", "contract"]
+    assert all(e.deadline_date == "2026-09-18" for e in candidate.events)
+    assert len(candidate.actions) == 5
+    payload = json.loads(route.calls.last.request.content)
+    assert payload["max_tokens"] == answer_tokens(1)
+    sent = json.loads(payload["messages"][1]["content"])["messages"][0]
+    assert set(sent) == {
+        "message_key",
+        "subject",
+        "sender",
+        "received_local",
+        "time_zone",
+        "body_truncated",
+        "body",
+    }
+    assert to_response(content[:-24], "length", AIUsage()).problem is AnalysisProblem.INCOMPLETE
+    del full["events"][0]["deadline_time"]
+    malformed = json.dumps({"results": [full]})
+    assert to_response(malformed, "stop", AIUsage()).problem is AnalysisProblem.INVALID_OUTPUT
+
+
+@pytest.mark.parametrize("kind", ["none", "withdrawn", 1, None])
+def test_the_local_wire_rejects_unknown_or_mistyped_event_tags(kind: object) -> None:
+    full = full_result("0000abcd")
+    full["events"][1]["kind"] = kind
+    response = to_response(json.dumps({"results": [full]}), "stop", AIUsage())
+    assert response.problem is AnalysisProblem.INVALID_OUTPUT and not response.candidates
 
 
 async def test_analyze_sends_local_instructions_and_shared_schema_and_times_the_stream(
@@ -286,7 +328,7 @@ def test_an_endpoint_keeps_its_key_out_of_its_repr() -> None:
 
 
 def test_a_call_budget_covers_instructions_emails_and_answers() -> None:
-    assert answer_tokens(2) == 1_200
+    assert answer_tokens(2) == 2_048
     assert context_tokens(1, 2_048) == 6_048
     assert context_tokens(3, 2_048) == 10_048
 

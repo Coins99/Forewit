@@ -201,6 +201,8 @@ class BriefDetailPane(QScrollArea):
         summary_header.addWidget(summary_heading, 1)
         summary_layout.addLayout(summary_header)
         summary_layout.addWidget(wrap_label(item.summary, px=BODY_PX))
+        if item.clarification:
+            summary_layout.addWidget(wrap_label(item.clarification, px=BODY_PX))
         source = str(item.source_url)
         if is_gmail_link(source):
             view_email = outline_button(

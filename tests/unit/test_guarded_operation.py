@@ -114,3 +114,32 @@ async def test_completed_work_is_rechecked_before_publication() -> None:
 
     with pytest.raises(OperationStopped):
         await guarded(work, allowed=allowed)
+
+
+@pytest.mark.parametrize("stop_on_check", [1, 2, None])
+async def test_cancellation_during_permission_read_prevents_start_or_publication(
+    stop_on_check: int | None,
+) -> None:
+    cancel = asyncio.Event()
+    checks = 0
+    started = False
+
+    async def allowed() -> bool:
+        nonlocal checks
+        checks += 1
+        if checks == stop_on_check:
+            cancel.set()
+        return True
+
+    async def work() -> int:
+        nonlocal started
+        started = True
+        return 7
+
+    if stop_on_check is None:
+        assert await guarded(work, allowed=allowed, cancel=cancel) == 7
+        assert checks == 2
+    else:
+        with pytest.raises(OperationStopped):
+            await guarded(work, allowed=allowed, cancel=cancel)
+        assert started == (stop_on_check == 2)

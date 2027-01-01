@@ -110,6 +110,7 @@ async def bounded_get(
     response_error: Callable[[str], Exception],
     permission: Callable[[object], str],
     special: StatusHook | None = None,
+    on_attempt: Callable[[], None] | None = None,
 ) -> dict[str, object] | None:
     """GET ``url`` as JSON: at most ATTEMPTS tries and MAX_RESPONSE_BYTES, redirects never
     followed, one token refresh on 401, and rate limits and 5xx retried while the wait is
@@ -119,6 +120,8 @@ async def bounded_get(
         last = attempt == ATTEMPTS - 1
         token = await auth.access_token()
         try:
+            if on_attempt is not None:
+                on_attempt()
             async with http.stream(
                 "GET",
                 url,
