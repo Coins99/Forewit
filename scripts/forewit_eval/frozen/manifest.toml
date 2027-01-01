@@ -1,0 +1,15 @@
+# Separate public TWO replay. The future private evaluation remains unsealed.
+# Review preceded any scoring. Blind agent review agreed on 99 of 100 queries.
+# Clarified the sole ambiguity (s090) to require a regatta refund, excluding
+# the returnable equipment deposit. All four multi-source judgments agreed.
+# Reuse as a regression set only. Tuning requires a fresh independent set.
+dataset = "two-frozen-v1"
+product_commit = "a2ad41020d356b75578931bd2f092eb369b061c2"
+data = "synthetic"
+review = "independent AI agent, without scores or labels"
+[sha256]
+"retrieval.toml" = "9982acae499e95e72e4a73b193a301aa939d60e2b7a35060b479dc1a9931a5e4"
+"frozen/messages.jsonl" = "31f1e36e372876e77e2e20c5caf32d7a59af16c7d55e5056927018d06fa144a5"
+"frozen/queries.jsonl" = "32b6fa91fb90038a7f4e29347334aba011bc64981e4f74667a57270cf5c26c1e"
+"frozen/labels.jsonl" = "e03bd8e9c5c158112ee34987b96f771b6a6e4b8b8e367cab5344e8d81c4646b7"
+"frozen_retrieval.py" = "fd5442b0aaffa0a3116e1136c6915bb632e2c12507e5bc3006fb7834ad2084d4"
