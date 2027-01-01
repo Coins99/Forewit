@@ -178,6 +178,7 @@ class ThreadCoverageTable(Base):
     thread_id: Mapped[str] = mapped_column(String(512), primary_key=True)
     generation: Mapped[int] = mapped_column(Integer, default=1)
     complete: Mapped[bool] = mapped_column(Boolean, default=True)
+    retracted_at_utc: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class MessageTable(Base):
@@ -251,6 +252,12 @@ class MessageTable(Base):
     rank_reasons_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     synced_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     follow_up_reviewed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    follow_up_ambiguous: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    proposal_generation: Mapped[str | None] = mapped_column(String(36))
+    latest_analysis_id: Mapped[int | None] = mapped_column(Integer)
+    selection_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class AnalysisTable(DeadlineColumns, Base):
@@ -933,12 +940,14 @@ class ActionProposalTable(DeadlineColumns, Base):
     web_link: Mapped[str] = mapped_column(Text, nullable=False)
     received_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     previous_json: Mapped[dict[str, str | None] | None] = mapped_column(JSON)
+    object_text: Mapped[str | None] = mapped_column(String(160))
     basis_revision: Mapped[int | None] = mapped_column(Integer)
     basis_policy: Mapped[str | None] = mapped_column(String(32))
     output_version: Mapped[int | None] = mapped_column(Integer)
     basis_analysis_id: Mapped[int | None] = mapped_column(Integer)
     superseded_by: Mapped[str | None] = mapped_column(String(512))
     blocked_by: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    match_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     source_removed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     row_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     __mapper_args__ = {"version_id_col": row_version}

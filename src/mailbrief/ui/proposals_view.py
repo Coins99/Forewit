@@ -65,10 +65,18 @@ def effect_text(proposal: ActionProposal, zone: ZoneInfo, *, today: date) -> str
     return _COMPLETES[proposal.kind]
 
 
+def proposal_evidence(proposal: ActionProposal) -> str:
+    """Show distinct source spans without implying the sender joined them."""
+    quote = f"“{proposal.evidence}”"
+    if proposal.object_text and proposal.object_text not in proposal.evidence:
+        return f"{quote} · Item “{proposal.object_text}”"
+    return quote
+
+
 def proposal_text(proposal: ActionProposal, zone: ZoneInfo, *, today: date) -> str:
     """One row: the effect, the email's quote, its sender and when it arrived in ``zone``."""
     return (
-        f"{effect_text(proposal, zone, today=today)} · “{proposal.evidence}” · "
+        f"{effect_text(proposal, zone, today=today)} · {proposal_evidence(proposal)} · "
         f"{proposal.sender_address} · {moment_text(proposal.received_at_utc, zone, today=today)}"
     )
 
@@ -175,7 +183,7 @@ class ProposalsDialog(QDialog):
                 DisplayRow(
                     effect_text(proposal, zone, today=today),
                     f"{proposal.sender_address} · {received}",
-                    proposal.evidence,
+                    proposal_evidence(proposal),
                 ),
             )
             self.listing.addItem(item)
@@ -198,7 +206,7 @@ class ProposalsDialog(QDialog):
     def _update_buttons(self) -> None:
         chosen = self._selected()
         self.evidence_card.setVisible(chosen is not None)
-        self.evidence.setText("" if chosen is None else chosen.evidence)
+        self.evidence.setText("" if chosen is None else proposal_evidence(chosen))
         enabled = chosen is not None and not self._busy
         self.listing.setEnabled(not self._busy)
         self.apply_button.setEnabled(enabled)

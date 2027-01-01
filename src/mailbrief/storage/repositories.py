@@ -270,8 +270,16 @@ class MessageRepository:
         await observe(self._session, account_id, saved_rows, previous)
         return saved_rows
 
-    async def confirm_discard(self, account_id: int, provider_message_ids: Iterable[str]) -> None:
-        await discard(self._session, account_id, provider_message_ids)
+    async def confirm_discard(self, account_id: int, provider_message_ids: Iterable[str]) -> int:
+        """Invalidate supporting snapshots and forget confirmed removals in one transaction."""
+        keys = set(provider_message_ids)
+        if not keys:
+            return 0
+        await discard(self._session, account_id, keys)
+        rows = await self.get_by_provider_ids(account_id, keys)
+        for row in rows:
+            await self._session.delete(row)
+        return len(rows)
 
     async def save_rankings(
         self,
@@ -712,6 +720,18 @@ class AnalysisRepository:
         ).returning(AnalysisTable)
         result_table = await self._session.scalar(stmt.execution_options(populate_existing=True))
         assert result_table is not None
+        # A new hash can leave the previous analysis row intact. Invalidate its
+        # pending job even if this run stops before it can save another digest.
+        await self._session.execute(
+            update(MessageTable)
+            .where(MessageTable.id == message_id)
+            .values(
+                latest_analysis_id=result_table.id,
+                proposal_generation=None,
+                selection_revision=MessageTable.selection_revision + 1,
+                follow_up_ambiguous=False,
+            )
+        )
         await ProposalRepository(self._session).reconcile_outputs(
             {message_id: (result_table.id, result_table.output_version, analysis)}
         )
@@ -1189,7 +1209,7 @@ class DigestRepository:
                     pass
             domain_items.append(
                 DigestItem(
-                    clarify_target=clarify,
+                    clarify_target=clarify or msg_table.follow_up_ambiguous,
                     message_key=msg_table.provider_message_id,
                     section=DigestSection(item_table.section),
                     position=item_table.position,

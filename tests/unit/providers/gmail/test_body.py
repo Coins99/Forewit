@@ -150,6 +150,17 @@ async def test_malformed_part_is_counted_and_the_rest_is_kept() -> None:
     assert (body.text, body.unreadable_parts) == ("Still readable", 1)
 
 
+@pytest.mark.parametrize("size", [0, 25])
+async def test_missing_inline_data_for_nonempty_text_prevents_certification(size: int) -> None:
+    payload = part(
+        "multipart/mixed",
+        parts=[part("text/plain", "Cancel the deck."), part("text/plain", size=size)],
+    )
+    body = await extract_body(message(payload), "m1", PartStore())
+    assert body.text == "Cancel the deck."
+    assert body.unreadable_parts == int(size > 0)
+
+
 class FailingStore(PartStore):
     async def __call__(self, attachment: str) -> dict[str, object] | None:
         self.requested.append(attachment)

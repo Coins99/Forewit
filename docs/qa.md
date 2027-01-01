@@ -526,6 +526,19 @@ weekly-review/breakdown controls on current `main` were not part of the earlier 
 No owner acceptance is claimed. Synthetic databases, exports and the detailed action
 log remain untracked under `scratch/manual-button-audit/`.
 
+## PR 137 follow-up review (2027-01-01)
+
+Both original regression sets passed unchanged (23 and 21 cases). Additional
+tests cover conflicting instructions committed before a cancelled save, a
+thread refresh during rematching, and replay after an owner decision.
+
+The Windows offscreen run passed 6,035 tests with nine skips and 26 warnings.
+The skips cover platform requirements and a duplicate Completed view render.
+Warnings concerned time zones, MSAL deprecations and database connection
+cleanup. Combined coverage was 94.63% overall. All 42 service modules cleared
+90%. Ruff and mypy passed, including the Windows and macOS type checks.
+These results use simulated mail and model responses.
+
 ## Findings
 
 One line each: `ID | slice | severity | what is wrong | state`. Severity is high (data

@@ -98,6 +98,15 @@ def observe(account_id: int, messages: Iterable[NormalizedMessage]) -> None:
         run.observed[scoped] = message if before == message else None
 
 
+def conflicted(account_id: int, message: NormalizedMessage) -> bool:
+    """A missing observation allows a full read. Contradictory metadata does not."""
+    run = _current.get()
+    return (
+        run is not None
+        and run.observed.get((account_id, message.provider_message_id), message) is None
+    )
+
+
 def observation(account_id: int, message: NormalizedMessage) -> NormalizedMessage | None:
     run = _current.get()
     if run is None:

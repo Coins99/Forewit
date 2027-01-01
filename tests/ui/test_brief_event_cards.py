@@ -45,6 +45,7 @@ def show_two_changes(pane: BriefDetailPane) -> None:
         action_revision=7,
         kind=FollowUpKind.CANCELLED,
         evidence="Cancel the slides",
+        object_text="slides",
     )
     budget = make_proposal(
         **same_source,
@@ -54,6 +55,7 @@ def show_two_changes(pane: BriefDetailPane) -> None:
         action_revision=2,
         kind=FollowUpKind.NEW_DEADLINE,
         evidence="due January 11, 2027",
+        object_text="budget",
         deadline_text="January 11, 2027",
         deadline_date=date(2027, 1, 11),
         deadline_precision=DeadlinePrecision.DATE,
@@ -78,7 +80,9 @@ def test_each_card_keeps_its_own_evidence_and_decision(qtbot: QtBot) -> None:
     slides, budget = pane.findChildren(HairlineFrame, "proposalCard")
     assert HINT not in labels(pane)
     assert labels(slides) == ["Proposes for “Prepare Alpha slides”: “Cancel the slides”"]
-    assert labels(budget) == ["Proposes for “Prepare Alpha budget”: “due January 11, 2027”"]
+    assert labels(budget) == [
+        "Proposes for “Prepare Alpha budget”: “due January 11, 2027” · Item “budget”"
+    ]
 
     for card, effect in [
         (slides, "Complete it (cancelled)"),

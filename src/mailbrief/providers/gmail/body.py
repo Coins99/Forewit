@@ -133,6 +133,7 @@ def _collect(part: dict[str, object], counts: _Counts, depth: int) -> list[_Segm
 async def _read(part: dict[str, object], counts: _Counts, fetch_part: PartFetcher) -> str:
     body = part.get("body")
     if not isinstance(body, dict):
+        counts.unreadable += 1
         return ""
     data = body.get("data")
     attachment = body.get("attachmentId")
@@ -150,6 +151,8 @@ async def _read(part: dict[str, object], counts: _Counts, fetch_part: PartFetche
             counts.unreadable += 1
             return ""
     if not isinstance(data, str) or not data:
+        if body.get("size", 0) != 0:
+            counts.unreadable += 1
         return ""
     try:
         raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))

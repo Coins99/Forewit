@@ -10,8 +10,9 @@ from datetime import datetime
 from hashlib import sha256
 
 from pydantic import Field, HttpUrl
-from sqlalchemy import ColumnElement, and_, exists, false, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, exists, false, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mailbrief.domain.actions import ActionProposal, ActionStatus, DeadlineOrigin, ProposalState
 from mailbrief.domain.analysis import (
@@ -21,6 +22,7 @@ from mailbrief.domain.analysis import (
     TargetReason,
 )
 from mailbrief.domain.common import DomainModel, new_public_id
+from mailbrief.domain.messages import own_addresses
 from mailbrief.domain.preferences import sender_excluded
 from mailbrief.storage.database import sorted_batches
 from mailbrief.storage.follow_ups import unpack_events
@@ -62,6 +64,7 @@ def proposal_from_row(
         suggested_target_date=row.suggested_target_date,
         target_reason=None if row.target_reason is None else TargetReason(row.target_reason),
         evidence=row.evidence,
+        object_text=row.object_text,
         provider_message_id=row.provider_message_id,
         subject=row.subject,
         sender_address=row.sender_address,
@@ -111,6 +114,8 @@ class ProposalBasis(DomainModel):
     preferences_revision: int
     grants: dict[str, int]
     threads: dict[str, ThreadBasis]
+    # Used only while publishing. The saved manifest checks its generation instead.
+    selection_revisions: dict[int, int] = Field(default_factory=dict, exclude=True)
 
 
 # Keep the account's current exclusions in the same read as its proposals.
@@ -118,7 +123,17 @@ class ProposalBasis(DomainModel):
 _EXCLUSIONS = select(OwnerPreferencesTable.excluded_senders_json).scalar_subquery()
 
 
-def _excluded(sender: str, rules: list[str] | None) -> bool:
+_ACCOUNT_SCOPE = and_(
+    AccountTable.provider == ActionProposalTable.provider,
+    AccountTable.provider_account_id == ActionProposalTable.provider_account_id,
+)
+
+
+def _excluded(
+    sender: str, rules: list[str] | None, primary: str, aliases: list[str] | None
+) -> bool:
+    if sender.strip().casefold() in own_addresses(primary, aliases):
+        return True
     if rules is None:
         return False
     return (
@@ -154,24 +169,6 @@ def _current() -> tuple[ColumnElement[bool], ...]:
         AnalysisTable.message_id == p.message_id,
         AnalysisTable.output_version == p.output_version,
     )
-    aliases = func.json_each(AccountTable.account_addresses).table_valued("value")
-    sender = func.lower(func.trim(p.sender_address))
-    own_alias = (
-        exists()
-        .select_from(aliases)
-        .where(func.lower(func.trim(aliases.c.value)) == sender)
-        .correlate(AccountTable, p)
-    )
-    scope_exists = (
-        exists()
-        .where(
-            AccountTable.provider == p.provider,
-            AccountTable.provider_account_id == p.provider_account_id,
-            func.lower(func.trim(AccountTable.email_address)) != sender,
-            ~own_alias,
-        )
-        .correlate(p)
-    )
     source_exists = exists().where(
         ActionSourceTable.action_id == p.action_id,
         ActionSourceTable.provider == p.provider,
@@ -186,7 +183,10 @@ def _current() -> tuple[ColumnElement[bool], ...]:
             AccountTable.provider_account_id == p.provider_account_id,
             ThreadCoverageTable.account_id == AccountTable.id,
             ThreadCoverageTable.thread_id == p.provider_thread_id,
-            ThreadCoverageTable.complete.is_(False),
+            or_(
+                ThreadCoverageTable.complete.is_(False),
+                ThreadCoverageTable.retracted_at_utc >= p.received_at_utc,
+            ),
         )
         .correlate(p)
     )
@@ -195,9 +195,9 @@ def _current() -> tuple[ColumnElement[bool], ...]:
         p.basis_revision == ActionTable.revision,
         p.basis_policy == ANALYSIS_SCHEMA_VERSION,
         p.blocked_by.is_(None),
+        p.match_pending.is_(False),
         p.superseded_by.is_(None),
         p.source_removed.is_(False),
-        scope_exists,
         source_exists,
         ~incomplete,
         # An ordinary cache eviction leaves the deliberately retained snapshot usable.
@@ -233,13 +233,7 @@ class ProposalRepository:
         )
 
     async def current(self, proposal_id: int) -> bool:
-        result = await self._session.execute(
-            select(ActionProposalTable.sender_address, _EXCLUSIONS)
-            .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
-            .where(ActionProposalTable.id == proposal_id, *_current())
-        )
-        row = result.one_or_none()
-        return row is not None and not _excluded(row[0], row[1])
+        return bool(await self.count_current([proposal_id]))
 
     async def capture(self, account: AccountTable, thread_ids: set[str]) -> ProposalBasis:
         sources = await self.thread_sources(
@@ -258,17 +252,7 @@ class ProposalRepository:
                 AIConsentTable.account_id == account.id, AIConsentTable.revoked_at_utc.is_(None)
             )
         )
-        coverage: dict[str, ThreadCoverageTable] = {}
-        for chunk in sorted_batches(thread_ids):
-            states = await self._session.scalars(
-                select(ThreadCoverageTable)
-                .where(
-                    ThreadCoverageTable.account_id == account.id,
-                    ThreadCoverageTable.thread_id.in_(chunk),
-                )
-                .execution_options(populate_existing=True)
-            )
-            coverage.update({row.thread_id: row for row in states})
+        coverage = await self.coverage(account.id, thread_ids)
         revision = await self._session.scalar(select(OwnerPreferencesTable.revision))
         return ProposalBasis(
             account_id=account.id,
@@ -287,6 +271,44 @@ class ProposalRepository:
                 for key in thread_ids
             },
         )
+
+    async def coverage(
+        self, account_id: int, thread_ids: set[str]
+    ) -> dict[str, ThreadCoverageTable]:
+        coverage: dict[str, ThreadCoverageTable] = {}
+        for chunk in sorted_batches(thread_ids):
+            states = await self._session.scalars(
+                select(ThreadCoverageTable)
+                .where(
+                    ThreadCoverageTable.account_id == account_id,
+                    ThreadCoverageTable.thread_id.in_(chunk),
+                )
+                .execution_options(populate_existing=True)
+            )
+            coverage.update({row.thread_id: row for row in states})
+        return coverage
+
+    async def count_current(self, ids: Iterable[int]) -> int:
+        count = 0
+        p = ActionProposalTable
+        for chunk in sorted_batches(ids):
+            rows = await self._session.execute(
+                select(
+                    p.sender_address,
+                    _EXCLUSIONS,
+                    AccountTable.email_address,
+                    AccountTable.account_addresses,
+                )
+                .select_from(p)
+                .join(ActionTable, p.action_id == ActionTable.id)
+                .join(AccountTable, _ACCOUNT_SCOPE)
+                .where(p.id.in_(chunk), *_current())
+            )
+            count += sum(
+                not _excluded(sender, rules, primary, aliases)
+                for sender, rules, primary, aliases in rows
+            )
+        return count
 
     async def history(
         self, account: AccountTable, thread_ids: set[str]
@@ -447,6 +469,10 @@ class ProposalRepository:
                 .execution_options(populate_existing=True)
             )
             for row, message_id, previous in found:
+                # An unchanged quote may now conflict with a second event or task.
+                # Hold it even if the run stops between analysis and digest save.
+                if row.state == ProposalState.PENDING.value:
+                    row.match_pending = True
                 analysis_id, version, analysis = outputs[message_id]
                 if row.message_id == message_id and row.basis_analysis_id == analysis_id:
                     if row.output_version == version:
@@ -460,6 +486,19 @@ class ProposalRepository:
     async def needs_review(self, digest_id: int) -> bool:
         """A changed pending decision needs review. Applied and dismissed ones stay quiet."""
         p = ActionProposalTable
+        other = aliased(ActionProposalTable)
+        replacement = (
+            exists()
+            .where(
+                other.id != p.id,
+                other.action_id == p.action_id,
+                other.provider == p.provider,
+                other.provider_account_id == p.provider_account_id,
+                other.provider_message_id == p.provider_message_id,
+                or_(other.superseded_by.is_(None), other.state != ProposalState.PENDING.value),
+            )
+            .correlate(p)
+        )
         return bool(
             await self._session.scalar(
                 select(
@@ -468,6 +507,7 @@ class ProposalRepository:
                         DigestItemTable.message_id == p.message_id,
                         p.state == ProposalState.PENDING.value,
                         p.superseded_by == p.provider_message_id,
+                        ~replacement,
                     )
                 )
             )
@@ -480,8 +520,14 @@ class ProposalRepository:
         found: dict[int, list[ActionProposalTable]] = {}
         for chunk in sorted_batches(action_ids):
             result = await self._session.execute(
-                select(ActionProposalTable, _EXCLUSIONS)
+                select(
+                    ActionProposalTable,
+                    _EXCLUSIONS,
+                    AccountTable.email_address,
+                    AccountTable.account_addresses,
+                )
                 .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
+                .join(AccountTable, _ACCOUNT_SCOPE)
                 .where(
                     *_current(),
                     ActionProposalTable.action_id.in_(chunk),
@@ -490,8 +536,8 @@ class ProposalRepository:
                 .order_by(ActionProposalTable.action_id, ActionProposalTable.id)
                 .execution_options(populate_existing=True)
             )
-            for row, rules in result:
-                if not _excluded(row.sender_address, rules):
+            for row, rules, primary, aliases in result:
+                if not _excluded(row.sender_address, rules, primary, aliases):
                     found.setdefault(row.action_id, []).append(row)
         return found
 
@@ -506,16 +552,19 @@ class ProposalRepository:
                 ActionTable.revision,
                 ActionTable.deadline_origin,
                 _EXCLUSIONS,
+                AccountTable.email_address,
+                AccountTable.account_addresses,
             )
             .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
+            .join(AccountTable, _ACCOUNT_SCOPE)
             .where(ActionProposalTable.state == ProposalState.PENDING.value, *_current())
             .order_by(ActionProposalTable.created_at_utc.desc(), ActionProposalTable.id.desc())
             .execution_options(populate_existing=True, yield_per=min(limit, 100))
         )
         found: list[PendingRow] = []
         try:
-            async for row, public_id, title, revision, origin, rules in result:
-                if not _excluded(row.sender_address, rules):
+            async for row, public_id, title, revision, origin, rules, primary, aliases in result:
+                if not _excluded(row.sender_address, rules, primary, aliases):
                     found.append((row, public_id, title, revision, origin))
                     if len(found) == limit:
                         break
@@ -538,15 +587,11 @@ class ProposalRepository:
                     ActionTable.revision,
                     ActionTable.deadline_origin,
                     _EXCLUSIONS,
+                    AccountTable.email_address,
+                    AccountTable.account_addresses,
                 )
                 .join(ActionTable, ActionProposalTable.action_id == ActionTable.id)
-                .join(
-                    AccountTable,
-                    and_(
-                        AccountTable.provider == ActionProposalTable.provider,
-                        AccountTable.provider_account_id == ActionProposalTable.provider_account_id,
-                    ),
-                )
+                .join(AccountTable, _ACCOUNT_SCOPE)
                 .where(
                     AccountTable.provider == provider,
                     AccountTable.email_address == account_email,
@@ -559,7 +604,7 @@ class ProposalRepository:
             )
             found.extend(
                 (row, public_id, title, revision, origin)
-                for row, public_id, title, revision, origin, rules in result
-                if not _excluded(row.sender_address, rules)
+                for row, public_id, title, revision, origin, rules, primary, aliases in result
+                if not _excluded(row.sender_address, rules, primary, aliases)
             )
         return found

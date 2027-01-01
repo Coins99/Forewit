@@ -89,6 +89,14 @@ class MessageUnavailableError(ProviderResponseError):
     """The message no longer exists or can no longer be read, for example after deletion."""
 
 
+class MessageDiscardedError(MessageUnavailableError):
+    """The provider explicitly confirmed Trash or Spam for this account."""
+
+    def __init__(self, account_id: str) -> None:
+        super().__init__("The message is in Trash or Spam.")
+        self.account_id = account_id
+
+
 class ProviderRequestRejectedError(ProviderResponseError):
     """The provider refused this particular request; other requests may still succeed."""
 

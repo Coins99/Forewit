@@ -79,7 +79,14 @@ from mailbrief.storage.repositories import AnalysisRepository, MessageRepository
 from mailbrief.storage.tables import ActionSuggestionTable, AnalysisTable
 from mailbrief.storage.verification import backfill, verified_rows
 from mailbrief.text.change_dates import source_date
-from mailbrief.text.clauses import event_verb, legacy_object, live_clauses, retracts, support
+from mailbrief.text.clauses import (
+    event_verb,
+    legacy_object,
+    live_clauses,
+    retracts,
+    support,
+    unclear_reversal,
+)
 from mailbrief.text.matching import appears_in
 from mailbrief.text.prepare import clean_generated_text, truncate_at_boundary
 
@@ -249,7 +256,8 @@ def _event_date(
         return None
     if event.stated_timezone and not appears_in(event.stated_timezone, phrase):
         return None
-    if any(not appears_in(zone[0], phrase) for zone in ZONE_TOKEN_PATTERN.finditer(clause)):
+    stated = (event.stated_timezone or "").strip().casefold()
+    if any(zone[0].casefold() != stated for zone in ZONE_TOKEN_PATTERN.finditer(clause)):
         return None
     received = request.received_at_utc.astimezone(ZoneInfo(request.timezone_name)).date()
     parsed = source_date(clause, phrase, received)
@@ -264,8 +272,19 @@ def _event_date(
         resolved = resolve_deadline_fields(phrase, day, clock, event.stated_timezone, request)
     except InvalidDeadlineError:
         return None
-    if resolved.date is None or (clock and resolved.precision is not DeadlinePrecision.DATETIME):
+    if resolved.date is None or resolved.date.isoformat() != day:
         return None
+    if clock:
+        # A change to an existing task needs a unique instant. A gap can round
+        # forward to another time, and a fold gives the same clock two offsets.
+        if resolved.at_utc is None or resolved.timezone is None:
+            return None
+        local = resolved.at_utc.astimezone(ZoneInfo(resolved.timezone))
+        if (
+            local.time().isoformat(timespec="minutes") != clock
+            or local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+        ):
+            return None
     return resolved
 
 
@@ -327,7 +346,15 @@ def _validated_events(
     candidate: AnalysisCandidate, request: AnalysisRequest, budget: int
 ) -> tuple[tuple[FollowUpEvent, ...], FollowUpReview | None, int]:
     clauses = live_clauses(request.body_text)
-    if retracts(clauses):
+    retraction = retracts(clauses)
+    # An omitted continuation can qualify a command or refer back to it. Keep
+    # earlier proposals recoverable rather than treating a partial reply as final.
+    if unclear_reversal(clauses) or (
+        request.body_truncated
+        and (retraction or candidate.events or candidate.follow_up is not FollowUpKind.NONE)
+    ):
+        return (), FollowUpReview.AMBIGUOUS, budget
+    if retraction:
         return (), FollowUpReview.RETRACTED, budget
     proposed = candidate.events
     if candidate.follow_up is not FollowUpKind.NONE:
@@ -639,6 +666,10 @@ class AnalysisService:
         return self._provider.model_name
 
     @property
+    def cache_policy(self) -> tuple[str, str, str]:
+        return self.provider_name, self.model_name, self._provider.prompt_version
+
+    @property
     def privacy_notice(self) -> str:
         return self._provider.privacy_notice
 
@@ -778,15 +809,21 @@ class AnalysisService:
             or (prepared.keys() | fast.keys()) != set(wanted)
         ):
             raise ValueError("prepared bodies must match the shortlist one to one")
+        discarded = {key for key, body in prepared.items() if body.discarded}
+        if discarded:
+            # Confirmed provider removals must take effect even if the brief
+            # is subsequently cancelled or never reaches publication.
+            await self._messages.confirm_discard(account_id, discarded)
+            await self._session.commit()
         used_keys = {h.analysis.message_key for h in fast.values() if h.analysis is not None}
         resolved = fast.copy()
         for ranked in unresolved:
             identifier = ranked.message.provider_message_id
             body = prepared[identifier]
             seen = run_stats.observation(account_id, ranked.message)
-            if (
-                seen is not None
-                and body.status is BodyStatus.READY
+            if body.status is BodyStatus.READY and (
+                run_stats.conflicted(account_id, ranked.message)
+                or seen is not None
                 and (
                     (
                         seen.provider_revision

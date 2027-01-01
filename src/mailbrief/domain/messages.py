@@ -196,6 +196,8 @@ class MessagePage(DomainModel):
     messages: tuple[NormalizedMessage, ...]
     continuation: str | None = Field(default=None, min_length=1)
     failed_message_count: int = Field(default=0, ge=0)
+    discarded_ids: frozenset[str] = frozenset()
+    discarded_account_id: str | None = Field(default=None, repr=False)
 
 
 class RankedMessage(DomainModel):

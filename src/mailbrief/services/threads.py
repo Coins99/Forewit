@@ -22,7 +22,7 @@ from sqlalchemy import and_, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.domain.actions import ActionStatus
-from mailbrief.domain.analysis import DeadlinePrecision, deadline_due_at
+from mailbrief.domain.analysis import ANALYSIS_SCHEMA_VERSION, DeadlinePrecision, deadline_due_at
 from mailbrief.domain.common import normalize_utc
 from mailbrief.domain.messages import (
     NormalizedMessage,
@@ -50,9 +50,10 @@ from mailbrief.storage.tables import (
     ActionSourceTable,
     ActionTable,
     AnalysisTable,
+    DigestItemTable,
     MessageTable,
 )
-from mailbrief.storage.thread_state import set_coverage
+from mailbrief.storage.thread_state import reconcile_support, set_coverage
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class ThreadService:
         excluded_senders: Sequence[str] = (),
         tracked: Sequence[TrackedThread] | None = None,
         read_threads: Collection[str],
+        resume_policy: tuple[str, str, str] | None = None,
     ) -> list[NormalizedMessage]:
         """Cached replies in tracked threads that ``window``'s Inbox sync can't see, newest
         first, at most ``limit``; replies the owner declined in a review (ADR 0017) come after
@@ -185,7 +187,8 @@ class ThreadService:
 
         A reply qualifies when it was received after its thread's baseline (TrackedThread),
         isn't the owner's own (is_own_message), isn't from a sender in ``excluded_senders``,
-        hasn't been analyzed under any schema, and isn't both inside
+        hasn't been analyzed under any schema (or has an unpublished result
+        from an interrupted brief with the same analysis policy), and isn't both inside
         ``window`` and in the Inbox, which that day's sync already covers. Two queries however
         many messages there are (one, when ``tracked`` is given); nothing is written. A
         caller that has already listed every tracked thread (``tracked(account,
@@ -211,6 +214,27 @@ class ThreadService:
             )
             .correlate(MessageTable)
         )
+        eligible = ~analyzed
+        if resume_policy is not None:
+            provider_name, model, prompt = resume_policy
+            unpublished = (
+                exists()
+                .where(
+                    AnalysisTable.message_id == MessageTable.id,
+                    AnalysisTable.id == MessageTable.latest_analysis_id,
+                    AnalysisTable.schema_version == ANALYSIS_SCHEMA_VERSION,
+                    AnalysisTable.provider == provider_name,
+                    AnalysisTable.model == model,
+                    AnalysisTable.prompt_version == prompt,
+                    ~exists().where(DigestItemTable.analysis_id == AnalysisTable.id),
+                )
+                .correlate(MessageTable)
+            )
+            eligible = eligible | (
+                MessageTable.proposal_generation.is_(None)
+                & MessageTable.follow_up_reviewed.is_(False)
+                & unpublished
+            )
         covered = and_(
             MessageTable.is_in_inbox.is_(True),
             MessageTable.received_at_utc >= normalize_utc(window.start_utc),
@@ -222,7 +246,7 @@ class ThreadService:
                 MessageTable.account_id == account.id,
                 MessageTable.conversation_id.in_(sorted(since)),
                 MessageTable.received_at_utc > min(since.values()),
-                ~analyzed,
+                eligible,
                 ~covered,
             )
             .execution_options(populate_existing=True)
@@ -309,7 +333,7 @@ class ThreadService:
                     later = _new_messages(result.messages, thread.since_utc)
                     if later:
                         await self._messages.upsert_messages(account.id, later)
-                    complete = (
+                    complete = result.complete and (
                         sum(
                             message.received_at_utc > thread.since_utc
                             for message in result.messages
@@ -319,18 +343,26 @@ class ThreadService:
                     await set_coverage(
                         self._session, account.id, [thread.thread_id], complete=complete
                     )
-                    await self._messages.confirm_discard(account.id, result.discarded_ids)
-                    discarded = await self._messages.get_by_provider_ids(
+                    if complete:
+                        await reconcile_support(
+                            self._session,
+                            account,
+                            thread.thread_id,
+                            thread.since_utc,
+                            {message.provider_message_id for message in later},
+                            result.discarded_ids,
+                        )
+                    removed += await self._messages.confirm_discard(
                         account.id, result.discarded_ids
                     )
-                    for row in discarded:
-                        await self._session.delete(row)
                     await self._session.commit()
                     observe(account.id, later)
                     stored += len(later)
-                    removed += len(discarded)
-                    read_ids.add(thread.thread_id)
-                    checked += 1
+                    if result.complete:
+                        read_ids.add(thread.thread_id)
+                        checked += 1
+                    else:
+                        failed += 1
         unread = {thread.thread_id for thread in every} - read_ids
         if unread:
             await set_coverage(self._session, account.id, unread, complete=False)

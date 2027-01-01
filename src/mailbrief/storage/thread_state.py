@@ -1,6 +1,7 @@
 """Transactional proposal invalidation on scoped, committed provider observations."""
 
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
@@ -72,6 +73,7 @@ async def observe(
         old = previous.get(message.provider_message_id)
         if old is not None:
             message.follow_up_reviewed = False
+            message.follow_up_ambiguous = False
             if isinstance(old[0], str):
                 affected.add(old[0])
     if not affected:
@@ -100,7 +102,8 @@ async def observe(
             key = message.provider_message_id
             if key == row.provider_message_id:
                 if key in previous or (
-                    message.conversation_id != row.provider_thread_id
+                    message.is_sent
+                    or message.conversation_id != row.provider_thread_id
                     or message.sender_address != row.sender_address
                     or message.received_at_utc != row.received_at_utc
                     or message.subject != row.subject
@@ -114,6 +117,32 @@ async def observe(
                 and key not in (row.blocked_by or ())
             ):
                 row.blocked_by = [*(row.blocked_by or ()), key]
+
+
+async def reconcile_support(
+    session: AsyncSession,
+    account: AccountTable,
+    thread_id: str,
+    since_utc: datetime,
+    observed: set[str],
+    discarded: frozenset[str],
+) -> None:
+    """Hold missing support until seen again. Only explicit removals release other blockers."""
+    history = await ProposalRepository(session).history(account, {thread_id})
+    changed = False
+    for row in history:
+        blockers = [key for key in row.blocked_by or () if key not in discarded]
+        support = row.provider_message_id
+        if row.received_at_utc > since_utc:
+            if support in observed and support in blockers:
+                blockers.remove(support)
+            elif support not in observed and support not in discarded and support not in blockers:
+                blockers.append(support)
+        if blockers != (row.blocked_by or []):
+            row.blocked_by = blockers or None
+            changed = True
+    if changed:
+        await set_coverage(session, account.id, [thread_id], complete=None)
 
 
 async def discard(
@@ -156,6 +185,12 @@ async def discard(
                     affected.add(thread_id)
     history = await repo.history(account, affected)
     for row in history:
+        # Outside a complete thread read (e.g. a body or Inbox observation),
+        # retire this blocker but require fresh coverage before showing the row.
+        if row.blocked_by and keys.intersection(row.blocked_by):
+            row.blocked_by = [key for key in row.blocked_by if key not in keys] or None
+            if row.provider_thread_id:
+                baseline_threads.add(row.provider_thread_id)
         if row.provider_message_id in keys or row.action_id in source_actions:
             if not row.source_removed and row.provider_thread_id:
                 changed.add(row.provider_thread_id)

@@ -13,7 +13,11 @@ from mailbrief.domain.bodies import (
 )
 from mailbrief.domain.messages import RankedMessage
 from mailbrief.infra.tasks import gather_or_cancel, guarded
-from mailbrief.ports.errors import MessageUnavailableError, ProviderResponseError
+from mailbrief.ports.errors import (
+    MessageDiscardedError,
+    MessageUnavailableError,
+    ProviderResponseError,
+)
 from mailbrief.text.prepare import (
     looks_like_forward,
     normalize_text,
@@ -117,8 +121,13 @@ class BodyService:
                     allowed=allowed,
                     cancel=cancel,
                 )
-            except MessageUnavailableError:
-                return PreparedBody(provider_message_id=message_id, status=BodyStatus.UNAVAILABLE)
+            except MessageUnavailableError as exc:
+                return PreparedBody(
+                    provider_message_id=message_id,
+                    status=BodyStatus.UNAVAILABLE,
+                    discarded=isinstance(exc, MessageDiscardedError)
+                    and exc.account_id == item.message.provider_account_id,
+                )
             except ProviderResponseError:
                 return PreparedBody(provider_message_id=message_id, status=BodyStatus.FAILED)
         if body.provider_message_id != message_id or (

@@ -30,11 +30,18 @@ _DAY = re.compile(
 )
 _CLOCK = re.compile(r"\b([0-9]{1,2})(?::([0-9]{2})(?:\s*(am|pm))?|\s*(am|pm))\b", re.I)
 _UNPARSED_CLOCK = re.compile(
-    r"\b(?:noon|midnight|midday|eod|end of (?:the )?day|[ap]\.\s*m)\b|(?:\bat\b|@)\s*\d",
+    r"\b(?:noon|midnight|midday|eod|end of (?:the )?day|[ap]\.\s*m)\b|(?:\bat\b|@)\s*\d"
+    r"|(?:UTC|GMT)\s*[+−-]\s*\d",
     re.I,
 )
 _QUALIFIED_DAY = re.compile(
-    r"\b(?:last|next|previous|following|after|before|around|roughly)\s*$", re.I
+    r"\b(?:last|next|previous|following|after|before|around|roughly|from)\s*$", re.I
+)
+_OTHER_DAY = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)\b|"
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b|"
+    r"\b\d{1,2}[/.-]\d{1,2}\b",
+    re.I,
 )
 
 
@@ -69,6 +76,10 @@ def source_date(clause: str, phrase: str, received: date) -> tuple[str, str | No
         return None
     # A shorter model quote must not turn "last Friday" into the upcoming Friday.
     if _QUALIFIED_DAY.search(clause[: days[0].start()]):
+        return None
+    # A qualifier ("Friday the 15th") or a second, less precise day can
+    # invalidate an otherwise unambiguous match, even outside the model quote.
+    if _OTHER_DAY.search(_DAY.sub(" ", clause)):
         return None
     if clocks and not appears_in(clocks[0][0], phrase):
         return None

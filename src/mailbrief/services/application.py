@@ -203,6 +203,7 @@ class ApplicationService:
         carried: Sequence[str] = (),
         carried_outside: frozenset[str] = frozenset(),
         important_senders: tuple[str, ...] = (),
+        resume_policy: tuple[str, str, str] | None = None,
     ) -> tuple[SyncResult, list[RankedMessage]]:
         """Connect, sync and rank one day, optionally reviewing all metadata before body access.
 
@@ -314,6 +315,7 @@ class ApplicationService:
                     excluded_senders=excluded_senders,
                     tracked=tracked_threads,
                     read_threads=sync_result.threads_read,
+                    resume_policy=resume_policy,
                 )
                 if not sender_excluded(message.sender.address, excluded_senders)
             ]

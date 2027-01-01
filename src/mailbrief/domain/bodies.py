@@ -62,6 +62,7 @@ class PreparedBody(DomainModel):
     label_fingerprint: str | None = Field(default=None, repr=False)
     # A deliberate analysis text limit is reproducible. Missing or cut MIME data isn't.
     extraction_complete: bool = False
+    discarded: bool = False
     status: BodyStatus
     text: str = Field(default="", max_length=MAX_ANALYSIS_CHARS, repr=False)
     source: BodySource = BodySource.NONE

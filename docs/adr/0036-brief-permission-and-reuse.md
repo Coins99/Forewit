@@ -23,6 +23,8 @@ or edit a task.
   before HTTP dispatch. Only the daily analysis operation binds that callback. Drafts and
   scheduling retain their existing contracts. Recheck after each response, before cache
   commit, before progressive display, at digest save and before proposal recovery.
+  If another session commits during the permission read, reader cleanup or
+  account check, repeat the check once. Stop if the second read also races.
 - On interruption, keep previously authorized batches and the preceding saved digest.
   Drop the current response if permission has changed. Revocation cannot retract data
   that was already sent.
@@ -38,6 +40,12 @@ Missing MIME text, extraction failure and missing revision cannot seed early reu
 A reproducible configured text limit is part of preparation. A conflict between a
 metadata read and a later body read defers that message to a future synchronized run.
 A label-only change can still yield an exact input match after fetching the body.
+A confirmed Trash or Spam observation for the connected account invalidates
+dependent proposals inside the same transaction that removes the cached message.
+
+An interrupted run can leave an archived reply analyzed but unpublished. On a
+subsequent thread read, include that result in selection under the same provider,
+model, prompt and schema. It still goes through normal permission and reuse checks.
 
 Verification is attached to the analysis row. The first half of the 64-character record
 covers account, message, revision, metadata, labels, time-zone rules, preparation version,

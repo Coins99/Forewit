@@ -41,7 +41,7 @@ from mailbrief.ui.labels import (
     plain_label,
     wrap_label,
 )
-from mailbrief.ui.proposals_view import effect_text
+from mailbrief.ui.proposals_view import effect_text, proposal_evidence
 from mailbrief.ui.sender_identity import sender_identity
 from mailbrief.ui.theme import (
     BODY_PX,
@@ -379,7 +379,9 @@ class BriefDetailPane(QScrollArea):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         layout.addWidget(
-            wrap_label(f"Proposes for “{proposal.action_title}”: “{proposal.evidence}”", px=TEXT_PX)
+            wrap_label(
+                f"Proposes for “{proposal.action_title}”: {proposal_evidence(proposal)}", px=TEXT_PX
+            )
         )
         row = QHBoxLayout()
         row.setSpacing(8)

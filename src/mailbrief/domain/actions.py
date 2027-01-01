@@ -410,6 +410,10 @@ class ActionProposal(DeadlineFields):
     suggested_target_date: date | None = None
     target_reason: TargetReason | None = None
     evidence: str = Field(min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False)
+    # Older snapshots may predate the separate exact object span.
+    object_text: str | None = Field(
+        default=None, min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False
+    )
     provider_message_id: str = Field(min_length=1, max_length=512)
     subject: str = Field(default="", max_length=998, repr=False)
     sender_address: str = Field(min_length=3, max_length=320)

@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mailbrief.domain.analysis import MessageAnalysis
 from mailbrief.domain.common import DomainModel
 from mailbrief.domain.messages import NormalizedMessage, ProviderKind
+from mailbrief.infra.tasks import OperationStopped
+from mailbrief.storage.database import sorted_batches
 from mailbrief.storage.proposals import ProposalBasis, ProposalRepository
 from mailbrief.storage.repositories import AnalysisRepository, DigestRepository, MessageRepository
-from mailbrief.storage.tables import AccountTable, DigestTable
+from mailbrief.storage.tables import AccountTable, DigestTable, MessageTable
 
 _STALE = "Saved proposal support has changed. Review the messages again."
 _RETRYABLE = ("pending", "failed")
@@ -52,6 +54,19 @@ class ProposalJobs:
         self._session = session
         self._digests = DigestRepository(session)
 
+    async def selection_revisions(self, account_id: int, message_ids: set[str]) -> dict[int, int]:
+        """Record the current selections before inference, including cached replies."""
+        revisions: dict[int, int] = {}
+        for chunk in sorted_batches(message_ids):
+            rows = await self._session.execute(
+                select(MessageTable.id, MessageTable.selection_revision).where(
+                    MessageTable.account_id == account_id,
+                    MessageTable.provider_message_id.in_(chunk),
+                )
+            )
+            revisions.update(rows.tuples().all())
+        return revisions
+
     async def enqueue(
         self, digest: DigestTable, basis: ProposalBasis, planned: dict[int, MessageAnalysis]
     ) -> None:
@@ -59,6 +74,7 @@ class ProposalJobs:
         if digest.account_id != basis.account_id:
             raise StaleBasisError
         outputs = []
+        included_threads = set()
         for _, message, analysis in await self._digests.get_digest_items(digest.id):
             if (
                 analysis is None
@@ -66,12 +82,32 @@ class ProposalJobs:
                 or analysis.message_id != message.id
             ):
                 raise StaleBasisError
+            # Membership has acquired the writer lock. Allow either an untouched
+            # cache hit or the single fresh output written since capture. A newer
+            # publication or a different analysis must win even across digest dates.
+            before = basis.selection_revisions.get(message.id)
+            fingerprint = _fingerprint(planned[analysis.id])
+            if before is None or (
+                message.selection_revision != before
+                and (
+                    message.selection_revision != before + 1
+                    or message.proposal_generation is not None
+                    or message.latest_analysis_id != analysis.id
+                    or _fingerprint(AnalysisRepository.to_domain(analysis, "saved")) != fingerprint
+                )
+            ):
+                raise OperationStopped
+            message.latest_analysis_id = analysis.id
+            message.proposal_generation = basis.generation
+            message.selection_revision += 1
+            if message.conversation_id:
+                included_threads.add(message.conversation_id)
             outputs.append(
                 _Output(
                     message_id=message.id,
                     analysis_id=analysis.id,
                     version=analysis.output_version,
-                    fingerprint=_fingerprint(planned[analysis.id]),
+                    fingerprint=fingerprint,
                 )
             )
         # Reuse of a different cached input bypasses upsert_analysis entirely.
@@ -83,6 +119,11 @@ class ProposalJobs:
         )
         digest.generation = basis.generation
         digest.derivation_state = "pending"
+        # A skipped shortlist item cannot veto the saved replies. Keep the
+        # pre-inference snapshots of the included threads, including failed ones.
+        basis = basis.model_copy(
+            update={"threads": {k: v for k, v in basis.threads.items() if k in included_threads}}
+        )
         digest.derivation_json = _Manifest(basis=basis, outputs=tuple(outputs)).model_dump(
             mode="json"
         )
@@ -136,6 +177,8 @@ class ProposalJobs:
             if (
                 analysis is None
                 or message.account_id != account.id
+                or message.proposal_generation != basis.generation
+                or message.latest_analysis_id != stamp.analysis_id
                 or message.id != stamp.message_id
                 or analysis.message_id != stamp.message_id
                 or analysis.id != stamp.analysis_id

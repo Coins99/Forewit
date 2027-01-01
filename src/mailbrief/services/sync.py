@@ -270,6 +270,14 @@ class SyncService:
                             for m in page.messages
                         ):
                             raise ProviderResponseError("Gmail returned a different account.")
+                        if page.discarded_ids:
+                            owner = await self._account_repo.get_by_id(account_id)
+                            if (
+                                owner is None
+                                or owner.provider_account_id != page.discarded_account_id
+                            ):
+                                raise ProviderResponseError("Unconfirmed discard account.")
+                            await self._message_repo.confirm_discard(account_id, page.discarded_ids)
                         await self._message_repo.upsert_messages(account_id, page.messages)
                         pages_count += 1
                         messages_count += len(page.messages)

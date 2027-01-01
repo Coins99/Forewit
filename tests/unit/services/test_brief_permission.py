@@ -108,13 +108,14 @@ async def test_changed_provider_account_with_identical_display_email_stops_run(
     assert result.stats.unique_sent == ai.calls == 0
 
 
-@pytest.mark.parametrize("change_at_close", ["cancel", "switch"])
+@pytest.mark.parametrize("change_at_close", ["cancel", "switch", "revoke", "local"])
 async def test_dispatch_stops_if_authority_changes_while_permission_reader_closes(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, change_at_close: str
 ) -> None:
     owner = await permit(session, 2)
     cancel = asyncio.Event()
     switched = False
+    changed = False
 
     class Mail(FakeEmailProvider):
         async def current_account(self) -> AccountIdentity:
@@ -125,12 +126,15 @@ async def test_dispatch_stops_if_authority_changes_while_permission_reader_close
 
     class Reader(AsyncSession):
         async def close(self) -> None:
-            nonlocal switched
+            nonlocal switched, changed
+            await super().close()
             if change_at_close == "cancel":
                 cancel.set()
-            else:
+            elif change_at_close == "switch":
                 switched = True
-            await super().close()
+            elif not changed:
+                await change(session, owner.id, change_at_close)
+                changed = True
 
     permission = await BriefPermission.capture(
         session,
@@ -145,7 +149,7 @@ async def test_dispatch_stops_if_authority_changes_while_permission_reader_close
     monkeypatch.setattr("mailbrief.services.brief_permission.AsyncSession", Reader)
     with dispatch_scope(permission.allowed), pytest.raises(OperationStopped):
         await before_attempt()
-    assert switched or cancel.is_set()
+    assert switched or changed or cancel.is_set()
 
 
 @pytest.mark.parametrize("failure", ["disconnect", "error"])

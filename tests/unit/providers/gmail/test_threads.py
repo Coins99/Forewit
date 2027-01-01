@@ -116,6 +116,7 @@ async def test_a_thread_skips_drafts_trash_spam_strays_and_broken_items(
         snapshot = await provider.fetch_thread(THREAD)
 
     messages = snapshot.messages
+    assert not snapshot.complete
     assert snapshot.discarded_ids == {"trash", "spam"}  # Never the draft or the stray.
     assert [message.provider_message_id for message in messages] == ["first", "mine", "reply"]
     assert [message.is_sent for message in messages] == [False, True, False]
@@ -140,10 +141,10 @@ async def test_a_gone_or_invalid_thread_raises(
             await provider.fetch_thread(THREAD)
 
 
-async def test_a_thread_without_messages_is_empty(respx_mock: respx.MockRouter) -> None:
+async def test_missing_message_list_is_incomplete(respx_mock: respx.MockRouter) -> None:
     respx_mock.get(f"{THREADS_URL}/{THREAD}").respond(json={"id": THREAD})
     async with httpx.AsyncClient() as http:
-        assert await (await connected(http)).fetch_thread(THREAD) == ThreadSnapshot()
+        assert await (await connected(http)).fetch_thread(THREAD) == ThreadSnapshot(complete=False)
 
 
 async def test_reading_a_thread_needs_a_connection(respx_mock: respx.MockRouter) -> None:

@@ -1309,8 +1309,8 @@ def test_the_m8_chain_round_trips_with_m7_data(tmp_path: Path) -> None:
         command.upgrade(config, "head")
         assert _earlier_columns(_rows(path, kept), before) == before
         assert _query(path, "PRAGMA foreign_key_check") == []
-        assert ScriptDirectory.from_config(config).get_heads() == ["20261231_0046"]
-        assert _query(path, "SELECT version_num FROM alembic_version") == [("20261231_0046",)]
+        assert ScriptDirectory.from_config(config).get_heads() == ["20270101_0047"]
+        assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0047",)]
 
         command.downgrade(config, "20260928_0008")
         assert _rows(path, kept) == before
@@ -1319,6 +1319,11 @@ def test_the_m8_chain_round_trips_with_m7_data(tmp_path: Path) -> None:
     command.upgrade(config, "head")
     assert _query(path, "SELECT auto_send_limit FROM ai_consents") == [(0,)]
     assert _query(path, "SELECT count(*) FROM action_sources WHERE provider = 'gmail'") == [(1,)]
+    assert _query(
+        path,
+        "SELECT proposal_generation, latest_analysis_id, selection_revision, "
+        "follow_up_ambiguous FROM messages",
+    ) == [(None, None, 0, 0)]
 
 
 _TIMED_EVENT = (
@@ -1477,7 +1482,7 @@ def test_inbox_checkpoint_upgrade_preserves_project_schema(tmp_path: Path) -> No
     before = _schema(path)
     command.upgrade(config, "head")
     assert "inbox_scan_messages" in table_names(path)
-    assert _query(path, "SELECT version_num FROM alembic_version") == [("20261231_0046",)]
+    assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0047",)]
     assert len(_query(path, "PRAGMA foreign_key_list(inbox_scan_messages)")) == 2
     command.check(config)
     command.downgrade(config, "20261014_0016")

@@ -15,9 +15,17 @@ An owner can still read the brief if matching fails. Derivation never edits a ta
    pending job on its digest row. The versioned manifest binds each ordered
    member to a message ID, analysis ID, output version and fingerprint. It
    contains no bodies, task titles, credentials or reusable permissions.
-   Replacing the same account and day invalidates the previous generation.
+   Each message records its current analysis and selected generation. A new
+   analysis invalidates the previous selection even if publication is cancelled.
+   A newer selection wins across brief dates. The save checks the selection
+   revision captured before analysis to reject competing publications.
 3. Retry claims the matching pending or failed generation under SQLite's writer
    lock. It rechecks the captured inputs and loads validated local results.
+   Only threads represented in the saved items participate. Existing pending
+   offers for those messages go on hold as soon as a fresh analysis commits
+   or a saved brief selects a cached analysis. The hold lasts until matching
+   finishes, even if the run stops before saving the brief. A complete
+   mailbox read alone cannot clear a matching hold.
    Proposal writes and completion commit together. The transient running state
    never commits. A completed job retains only the format version and attempt count.
 4. Apply, Dismiss and Restore recheck the proposal under a writer lock. The
@@ -31,13 +39,13 @@ An owner can still read the brief if matching fails. Derivation never edits a ta
 | --- | --- |
 | Task edit, closure or missing original basis | Exclude the pending row from actionable views and refuse Apply. Reloading a view cannot renew the basis. |
 | Newer unprocessed reply in the same account and thread | Hold older proposals. Verified unrelated or neutral mail releases its own hold. Independent holds remain. |
-| Supported correction, retraction or equal-time conflict | Retain superseded history. A tie leaves conflicting proposals on hold, regardless of arrival order. |
+| Supported correction, retraction or equal-time conflict | Keep the latest retraction time per account and thread through cache eviction. A tie leaves conflicting proposals on hold, regardless of arrival order. |
 | Reply confirms the current deadline | Record its receipt time on the matching task's sources in this thread. Earlier or simultaneous instructions cannot replace the confirmed deadline, even after cache eviction. Other tasks stay independent. |
 | Failed, skipped or truncated tracked-thread read | Mark coverage incomplete. A complete read can restore coverage. Absence from an Inbox page proves nothing. |
 | Explicit provider discard | Mark affected snapshots unavailable before deletion. Removing an action source also marks coverage incomplete. |
 | Ordinary local eviction | Preserve the source snapshot and decisions. Eviction cannot clear an existing hold or supersession. |
 | Replaced analysis output | Increment its version and invalidate dependent proposals. Recovery refuses a changed manifest member. |
-| Different input for the same account and message | Retire obsolete support when saving new output or linking an alternate cached output. Show an update review notice while the retired decision is pending. |
+| Different input for the same account and message | Retire obsolete support when saving new output or linking an alternate cached output. Show a review notice until a replacement is available or decided. |
 | Missing account, newly excluded sender, newly recognized owner address or legacy cross-account key collision | Withhold the affected proposal. Never overwrite the other account's decision. |
 
 ## Schema and compatibility
@@ -52,6 +60,7 @@ The additive chain starts at `20261114_0040`.
 | `20261231_0044` | Add ordered, versioned event JSON with parent-local excerpt references. Validate positions, references and deadline fields on read. |
 | `20261231_0045` | Add account-scoped thread generation and completeness records. |
 | `20261231_0046` | Add the nullable deadline confirmation timestamp to action sources. A confirmation uses no proposal slot and stores no message text. |
+| `20270101_0047` | Track analysis selection, message ambiguity, thread retractions, proposal objects and pending matches. |
 
 Legacy scalar signals remain readable. They cannot create new proposals.
 Older digests have no jobs and legacy pending decisions lack authority to apply.
@@ -62,10 +71,15 @@ An input change can insert another cache row without replacing the old one.
 Preserve an independent proposal only when its original event can be identified
 uniquely and its object, exact evidence and typed deadline still agree, including
 the time zone. A different extraction limit that yields the same input still
-allows exact reuse. If support changed or disappeared, retain the old row as
-superseded. The action, decisions and lifetime slots stay intact. Reusing an old
-proposal ID for a revised date would let an open window apply a change the
-owner never saw. A same-kind collision therefore requires manual review.
+allows exact reuse. Fresh matching may replace a pending row with a new ID
+for the same task and effect after a quote change, edit, restore or return
+to an earlier output. Preserve independent blockers, decisions and lifetime
+slots. A changed deadline or time zone for the same message still requires
+manual review. Never reuse an ID to apply a change the owner never saw.
+
+An applied event remains handled even after the reply becomes a task source.
+The other tasks in its thread keep their own offers. Report the number of
+new proposals that are actionable after processing the whole batch.
 
 ## Recovery and rollback
 

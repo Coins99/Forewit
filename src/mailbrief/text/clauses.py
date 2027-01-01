@@ -13,29 +13,45 @@ _HISTORY = re.compile(
     r"on .{1,400}wrote:|from:\s|_{10,})",
     re.I,
 )
-_BREAK = re.compile(r"(?<=[.!?;。！？；])\s+|\n{2,}")
+# Do not cut a meridian like "5:30 p. m." in half at its first period.
+_BREAK = re.compile(r"(?<=[.!?;。！？；])(?!(?<=\b[ap]\.)\s+m\b)\s+|\n{2,}", re.I)
 _RETRACT = re.compile(
-    r"\b(?:ignore|disregard|withdraw|retract)\s+(?:the |my |our )?"
-    r"(?:last|previous|earlier)\b|\b(?:scratch that|never mind|nevermind)\b",
+    r"(?:please )?(?:ignore|disregard|withdraw|retract) (?:the |my |our )?"
+    r"(?:last|previous|earlier) (?:e-?mail|message|reply)\b[.!;]?",
     re.I,
 )
 _INDIRECT_REVERSAL = re.compile(
-    r"\b(?:(?:ignore|disregard|withdraw|retract)\s+that|(?:do not|don['’]t)\s+do that|"
+    r"\b(?:scratch that|never ?mind|(?:ignore|disregard|withdraw|retract)\s+that|"
+    r"(?:do not|don['’]t)\s+do that|"
     r"(?:keep|still need|still want)\s+(?:it|them))\b(?=\s*(?:[.!?,;]|$))",
     re.I,
 )
 _UNCERTAIN = re.compile(
-    r"\b(?:if|unless|until|would|might|may (?!\d)|maybe|consider|perhaps|could|"
+    r"\b(?:if|unless|until|once|when|after|upon|provided|as soon as|"
+    r"would|might|may (?!\d)|maybe|consider|perhaps|could|"
     r"should|suppose|subject to|pending|assuming|possibly|example|quoted|said|wrote|"
-    r"not|never|cannot|[a-z]+n't|avoid|refrain|"
+    r"not|never|cannot|[a-z]+n't|avoid|refrain|unable|unwilling|incapable|impossible|"
+    r"refus(?:e[ds]?|ing|al)|declin(?:e[ds]?|ing)|fail(?:ed|s|ing|ure)?|unsuccessful(?:ly)?|"
+    r"tr(?:y|ies|ied|ying) to|attempt(?:ed|s|ing)? to|"
     r"no(?! longer (?:need|needed|require|required)\b)|no longer (?:cancelled|due)|"
-    r"will be|going to|plan to|wanted to|whether|still need|still want)\b|[?？“”\"]",
+    r"will|[a-z]+'ll|going to|plan to|wanted to|whether|still need|still want)\b|[?？“”\"]",
     re.I,
+)
+# A bare participle can describe requested future work ("get the budget done").
+_DELIVERY_ASSERTION = re.compile(
+    r"\b(?:here (?:is|are)|(?:has|have) arrived|(?:attached|enclosed) (?:is|are)|"
+    r"(?:please )?find (?:attached|enclosed)|"
+    r"(?:is|are|was|were|has been|have been|i|we|i've|we've|i have|we have) "
+    r"(?:(?:now|already|just) )?(?:attached|enclosed|delivered|finished|completed|done|sent))\b",
+    re.I,
+)
+_DELIVERY_REQUEST = re.compile(
+    r"\b(?:make sure|ensure|confirm|verify|must|expect|need|want|request|require)\b", re.I
 )
 _OTHER_OBJECT = re.compile(r"\b(?:but|while|whereas|except|or|and)\b|[;/]", re.I)
 # A date can contain a comma and a clock can contain a colon. Other boundaries
 # must not connect an object in one statement with a predicate in another.
-_SUPPORT_BOUNDARY = re.compile(r"\n|[，—]|,(?!\s*[0-9]{4}\b)|:(?![0-9])")
+_SUPPORT_BOUNDARY = re.compile(r"\n|[，—–]|(?<=\s)-|-(?=\s)|,(?!\s*[0-9]{4}\b)|:(?![0-9])")
 _KEEP = re.compile(r"\b(?:keep|retain|unchanged)\b", re.I)
 _EVENTS = {
     FollowUpKind.CANCELLED: re.compile(
@@ -130,7 +146,14 @@ _STOP = frozenset(
 
 
 def _terms(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.casefold()) if w not in _STOP and len(w) > 1}
+    words = _WORD.findall(text.casefold())
+    # Letters and digits can distinguish otherwise identical tasks. Keep "a" as
+    # a label following a noun ("Team A"), but skip the article in "send a report".
+    return {
+        word
+        for i, word in enumerate(words)
+        if word not in _STOP or (word == "a" and i > 0 and words[i - 1] not in _STOP)
+    }
 
 
 def live_clauses(body: str) -> tuple[str, ...]:
@@ -145,7 +168,19 @@ def live_clauses(body: str) -> tuple[str, ...]:
 
 
 def retracts(clauses: Sequence[str]) -> bool:
-    return any(_RETRACT.search(c) is not None for c in clauses)
+    """Only an explicit, unqualified instruction can retire earlier proposals."""
+    return any(_RETRACT.fullmatch(clean_generated_text(c)) for c in clauses)
+
+
+def unclear_reversal(clauses: Sequence[str]) -> bool:
+    """A pronoun or a qualified retraction cannot safely retire the whole thread."""
+    for raw in clauses:
+        clause = clean_generated_text(raw)
+        if _INDIRECT_REVERSAL.search(clause) or (
+            _RETRACT.match(clause) and not _RETRACT.fullmatch(clause)
+        ):
+            return True
+    return False
 
 
 def event_verb(kind: FollowUpKind, quote: str) -> str | None:
@@ -183,10 +218,6 @@ def support(
     """Find a unique positive clause supporting both this object and this kind."""
     if kind not in _EVENTS or not _terms(obj):
         return None, FollowUpReview.AMBIGUOUS
-    # A pronoun may refer back to this instruction. Withhold the change without
-    # marking all earlier replies in the thread as retracted.
-    if any(_INDIRECT_REVERSAL.search(raw) for raw in clauses):
-        return None, FollowUpReview.AMBIGUOUS
     matches: set[SupportedClause] = set()
     for raw in clauses:
         piece = clean_generated_text(raw)
@@ -194,7 +225,7 @@ def support(
         if not found:
             continue
         check = piece.replace("’", "'")
-        if _UNCERTAIN.search(check) or _RETRACT.search(check):
+        if _UNCERTAIN.search(check) or _RETRACT.fullmatch(check):
             return None, FollowUpReview.AMBIGUOUS
         # Check polarity above on the entire sentence, including wrapped
         # conditions. Only the positive evidence must stay in one part.
@@ -213,8 +244,14 @@ def support(
             continue
         if _OTHER_OBJECT.search(check.rstrip(";")):
             return None, FollowUpReview.AMBIGUOUS
-        if not any(_whole(quote, part) for part in parts):
+        supporting = [part for part in parts if _whole(quote, part)]
+        if not supporting:
             return None, FollowUpReview.AMBIGUOUS
+        if kind is FollowUpKind.DELIVERED and (
+            _DELIVERY_REQUEST.search(check)
+            or not all(_DELIVERY_ASSERTION.search(part.replace("’", "'")) for part in supporting)
+        ):
+            return None, FollowUpReview.UNSUPPORTED
         if not _EVENTS[kind].search(check) or not _EVENTS[kind].search(quote):
             return None, FollowUpReview.UNSUPPORTED
         if kind is not FollowUpKind.NEW_DEADLINE and not _whole(obj, quote):
@@ -238,17 +275,20 @@ class TaskCandidate:
     ownership: str
 
 
-def match_task(event: FollowUpEvent, tasks: Sequence[TaskCandidate]) -> int | None:
-    """Return one supported task among already scope- and freshness-filtered actions."""
+def matching_task_ids(event: FollowUpEvent, tasks: Sequence[TaskCandidate]) -> set[int]:
+    """Require both an identifier and every other meaningful word in the object."""
     terms = _terms(event.object_text)
     if not terms:
-        return None
-    # A specific ID is stronger than a free-text title. Never accept part of an ID.
-    identifiers = {term for term in terms if re.fullmatch(r"[a-z]{2,}[-_]\d+", term)}
-    candidates = {
+        return set()
+    return {
         task.action_id
         for task in tasks
         if (event.kind != FollowUpKind.DELIVERED or task.ownership == "waiting_for")
-        and (identifiers or terms) <= _terms(task.title)
+        and terms <= _terms(task.title)
     }
+
+
+def match_task(event: FollowUpEvent, tasks: Sequence[TaskCandidate]) -> int | None:
+    """Return one supported task among already scope- and freshness-filtered actions."""
+    candidates = matching_task_ids(event, tasks)
     return candidates.pop() if len(candidates) == 1 else None

@@ -52,8 +52,9 @@ from mailbrief.storage.tables import (
     ActionTable,
     AnalysisTable,
     MessageTable,
+    ThreadCoverageTable,
 )
-from mailbrief.text.clauses import TaskCandidate, match_task
+from mailbrief.text.clauses import TaskCandidate, matching_task_ids
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,63 @@ def _is_deadline(
         analysis.deadline_at_utc,
         analysis.deadline_timezone,
     )
+
+
+def _same_effect(row: ActionProposalTable, event: FollowUpEvent) -> bool:
+    return row.kind == event.kind.value and (
+        event.kind is not FollowUpKind.NEW_DEADLINE
+        or _is_deadline(
+            event,
+            row.deadline_precision,
+            row.deadline_text,
+            row.deadline_date,
+            row.deadline_at_utc,
+            row.deadline_timezone,
+        )
+    )
+
+
+def _match_events(
+    analysis: MessageAnalysis,
+    tasks: Sequence[TaskCandidate],
+    same_message: Sequence[ActionProposalTable],
+    collisions: set[tuple[int, str]],
+    key: str,
+) -> tuple[dict[int, FollowUpEvent], bool, bool]:
+    """Return unambiguous changes and distinguish no matching task from conflicting ones."""
+    matches: dict[int, FollowUpEvent] = {}
+    contested: set[int] = set()
+    unclear = analysis.review_reason is not None or (
+        not analysis.events and analysis.follow_up is not FollowUpKind.NONE
+    )
+    for event in analysis.events:
+        # Applying the update makes the message a source. It can no longer
+        # match that task, but its event must not transfer to another task.
+        if any(
+            row.state != ProposalState.PENDING.value
+            and _same_effect(row, event)
+            and (
+                row.object_text == event.object_text
+                or (row.object_text is None and row.evidence == event.evidence)
+            )
+            for row in same_message
+        ):
+            continue
+        targets = matching_task_ids(event, tasks)
+        if len(targets) != 1:
+            unclear = True
+            contested.update(targets)
+            continue
+        target = targets.pop()
+        if (target, key) in collisions:
+            unclear = True
+        elif target in matches:
+            contested.add(target)
+        else:
+            matches[target] = event
+    for target in contested:
+        matches.pop(target, None)
+    return matches, not unclear and not contested, bool(contested)
 
 
 def _same_deadline(action: ActionTable, analysis: FollowUpEvent) -> bool:
@@ -187,6 +245,7 @@ def _new_row(
         state=ProposalState.PENDING.value,
         deadline_precision=DeadlinePrecision.NONE.value,
         evidence=analysis.evidence,
+        object_text=analysis.object_text,
         provider=account.provider,
         provider_account_id=account.provider_account_id,
         provider_message_id=message.provider_message_id,
@@ -258,9 +317,13 @@ class ProposalService:
         self, account: AccountTable, messages: Sequence[NormalizedMessage]
     ) -> ProposalBasis:
         """Capture task and source revisions before any asynchronous analysis."""
-        return await self._proposals.capture(
+        revisions = await ProposalJobs(self._session).selection_revisions(
+            account.id, {m.provider_message_id for m in messages}
+        )
+        basis = await self._proposals.capture(
             account, {m.conversation_id for m in messages if m.conversation_id}
         )
+        return basis.model_copy(update={"selection_revisions": revisions})
 
     async def retry(
         self,
@@ -305,7 +368,15 @@ class ProposalService:
             await self._proposals.serialize()
             if basis is not None:
                 current = await self._proposals.capture(account, set(basis.threads))
-                if current.model_copy(update={"generation": basis.generation}) != basis:
+                if (
+                    current.model_copy(
+                        update={
+                            "generation": basis.generation,
+                            "selection_revisions": basis.selection_revisions,
+                        }
+                    )
+                    != basis
+                ):
                     raise StaleBasisError
             inputs: list[_Input] = []
             for item in planned:
@@ -371,7 +442,8 @@ class ProposalService:
         )
         cached = await self._proposals.replies(account.id, threads)
         replies = {m.provider_message_id: m for m in cached}
-        created = 0
+        coverage = await self._proposals.coverage(account.id, threads)
+        fresh: list[ActionProposalTable] = []
         # Order by receipt. A tie never settles a conflict in favour of either ID.
         for message, analysis, message_id, analysis_id, version in sorted(
             signals, key=lambda item: (item[0].received_at_utc, item[0].provider_message_id)
@@ -385,18 +457,25 @@ class ProposalService:
                 if since < received and (action.id, key) not in already
             }
             tasks = [TaskCandidate(a.id, a.title, a.ownership) for a in candidates.values()]
-            matches: dict[int, list[FollowUpEvent]] = {}
-            unclear = analysis.review_reason is not None or (
-                not analysis.events and analysis.follow_up is not FollowUpKind.NONE
+            related = [row for row in history if row.provider_thread_id == thread]
+            same_message = [row for row in related if row.provider_message_id == key]
+            matches, reviewed, ambiguous = _match_events(
+                analysis, tasks, same_message, collisions, key
             )
-            for event in analysis.events:
-                target = match_task(event, tasks)
-                if target is None or (target, key) in collisions:
-                    unclear = True
-                else:
-                    matches.setdefault(target, []).append(event)
             retracted = analysis.review_reason is FollowUpReview.RETRACTED
-            reviewed = not unclear and all(len(group) == 1 for group in matches.values())
+            state = coverage.get(thread)
+            if retracted:
+                if state is None:
+                    state = ThreadCoverageTable(account_id=account.id, thread_id=thread)
+                    self._session.add(state)
+                    coverage[thread] = state
+                if state.retracted_at_utc is None or state.retracted_at_utc < received:
+                    state.retracted_at_utc = received
+            withdrawn = (
+                state is not None
+                and state.retracted_at_utc is not None
+                and received <= state.retracted_at_utc
+            )
             if key in replies:
                 reply = replies[key]
                 if message_id is not None and (
@@ -407,32 +486,55 @@ class ProposalService:
                 ):
                     raise StaleBasisError
                 reply.follow_up_reviewed = reviewed
-            related = [row for row in history if row.provider_thread_id == thread]
+                reply.follow_up_ambiguous = ambiguous
             for prior in related:
-                if prior.provider_message_id == key or prior.received_at_utc > received:
+                if prior.received_at_utc > received:
                     continue
-                target_events = matches.get(prior.action_id, [])
-                if prior.received_at_utc == received and target_events:
+                if prior.provider_message_id == key:
+                    if prior.state == ProposalState.PENDING.value:
+                        supported = matches.get(prior.action_id)
+                        if supported is not None and _same_effect(prior, supported):
+                            prior.match_pending = False
+                        elif supported is not None or not reviewed or analysis_id is not None:
+                            # In-memory partial signals have no authoritative output
+                            # replacing an absent event. A conflict always holds it.
+                            prior.match_pending = True
+                    continue
+                if prior.received_at_utc == received and prior.action_id in matches:
                     _block(prior, key)
-                elif retracted or len(target_events) == 1:
+                elif retracted or prior.action_id in matches:
                     prior.superseded_by = key
                 elif reviewed:
                     _release(prior, key)
                 else:
                     _block(prior, key)
+            if withdrawn:
+                continue
             used = proposed.setdefault(key, set())
-            for target, events in matches.items():
-                if len(events) != 1 or retracted:
-                    continue
-                event = events[0]
+            for target, event in matches.items():
                 action = candidates[target]
                 previous = [row for row in related if row.action_id == target]
-                same = [row for row in previous if row.provider_message_id == key]
-                if any(
-                    row.kind == event.kind.value or row.state != ProposalState.PENDING.value
-                    for row in same
-                ):
+                same = [row for row in same_message if row.action_id == target]
+                if any(row.state != ProposalState.PENDING.value for row in same):
                     continue
+                existing = next((row for row in same if row.kind == event.kind.value), None)
+                if existing is not None:
+                    if (
+                        existing.source_removed
+                        or existing.superseded_by not in (None, key)
+                        or existing.sender_address != message.sender.address
+                        or existing.received_at_utc != received
+                        or not _same_effect(existing, event)
+                    ):
+                        continue
+                    if (
+                        existing.superseded_by is None
+                        and existing.basis_policy == ANALYSIS_SCHEMA_VERSION
+                        and existing.basis_revision == action.revision
+                        and existing.evidence == event.evidence
+                        and existing.object_text == event.object_text
+                    ):
+                        continue
                 # A reply confirming the existing deadline leaves no proposal row.
                 # Keep its receipt time scoped to this action and thread so a late
                 # older (or simultaneous) instruction cannot override it on replay.
@@ -454,6 +556,13 @@ class ProposalService:
                 row = _new_row(action, account, message, message_id, event, timezone_name, now)
                 row.basis_analysis_id = analysis_id
                 row.output_version = version
+                if existing is not None:
+                    # Replace only a revalidated, equivalent pending change. A stale
+                    # callback must never decide the new version by its old ID.
+                    row.blocked_by = existing.blocked_by
+                    history.remove(existing)
+                    await self._session.delete(existing)
+                    await self._session.flush()
                 for old in previous:
                     if old.provider_message_id != key and old.received_at_utc == received:
                         _block(row, old.provider_message_id)
@@ -472,7 +581,9 @@ class ProposalService:
                 self._proposals.add(row)
                 history.append(row)
                 used.add(target)
-                created += 1
+                fresh.append(row)
+        await self._session.flush()
+        created = await self._proposals.count_current(row.id for row in fresh)
         logger.info("Follow-up proposals: %d created from %d messages", created, len(signals))
         return created
 

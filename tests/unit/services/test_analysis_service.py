@@ -75,6 +75,7 @@ from mailbrief.storage.tables import (
     AIConsentTable,
     AnalysisTable,
     Base,
+    MessageTable,
 )
 from tests.factories import make_message
 from tests.unit.providers.groq.groq_fixtures import (
@@ -1524,13 +1525,20 @@ async def test_an_answer_that_obeys_the_email_still_writes_only_the_analysis_cac
     session: AsyncSession,
 ) -> None:
     """Mail can't authorize anything through the model: whatever an answer says, a run
-    stores an analysis and its suggestions, and every row of every other table, the
-    owner's task and the consent among them, stays exactly as it was."""
+    stores the analysis, its suggestions and the corresponding cache pointer. All
+    other data, including the owner's task and consent, stays exactly as it was."""
 
     async def rows() -> dict[str, list[tuple[object, ...]]]:
         found: dict[str, list[tuple[object, ...]]] = {}
         for table in Base.metadata.sorted_tables:
-            result = await session.execute(select(table))
+            cache_fields = (
+                {"latest_analysis_id", "selection_revision"}
+                if table.name == MessageTable.__tablename__
+                else set()
+            )
+            result = await session.execute(
+                select(*(column for column in table.columns if column.name not in cache_fields))
+            )
             found[table.name] = sorted((tuple(row) for row in result), key=repr)
         return found
 
@@ -1578,6 +1586,11 @@ async def test_an_answer_that_obeys_the_email_still_writes_only_the_analysis_cac
     after = await rows()
     changed = {name for name in after if after[name] != before[name]}
     assert changed == {AnalysisTable.__tablename__, ActionSuggestionTable.__tablename__}
+    pointers = await session.execute(
+        select(MessageTable.id, MessageTable.latest_analysis_id, MessageTable.selection_revision)
+    )
+    analyses = await session.execute(select(AnalysisTable.message_id, AnalysisTable.id))
+    assert set(pointers.tuples()) == {(mid, aid, 1) for mid, aid in analyses}
 
 
 async def test_a_reused_analysis_shows_its_quotes_cleaned(session: AsyncSession) -> None:

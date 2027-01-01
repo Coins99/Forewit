@@ -11,7 +11,7 @@ from mailbrief.domain.bodies import MAX_ANALYSIS_CHARS
 from mailbrief.domain.common import DomainModel, normalize_utc
 from mailbrief.domain.messages import EmailContact
 
-ANALYSIS_SCHEMA_VERSION: Final = "9"  # Clause-backed events, each with its own deadline.
+ANALYSIS_SCHEMA_VERSION: Final = "10"  # Stricter object, polarity and wall-time validation.
 MAX_FOLLOW_UPS: Final = 3
 
 # Limits shared by the analysis contract, the brief and storage.

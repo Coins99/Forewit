@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mailbrief.domain.analysis import (
     FollowUpCandidate,
@@ -12,8 +14,14 @@ from mailbrief.domain.analysis import (
     FollowUpReview,
     MessageAnalysis,
 )
+from mailbrief.domain.bodies import BodySource, MessageBody
 from mailbrief.services.analysis import validate_candidate
-from mailbrief.text.clauses import TaskCandidate, match_task
+from mailbrief.services.bodies import prepare_body
+from mailbrief.services.proposals import ProposalService
+from mailbrief.storage.database import Database
+from mailbrief.storage.tables import MessageTable
+from mailbrief.text.clauses import TaskCandidate, match_task, matching_task_ids
+from tests.unit.services import test_proposals as proposals
 from tests.unit.services.ai_fakes import good_candidate
 from tests.unit.services.test_analysis_service import make_request
 
@@ -92,6 +100,25 @@ def test_exact_event_span_can_share_the_general_quote() -> None:
     assert result.events[0].evidence == result.evidence == "cancel the slides"
 
 
+async def test_compact_object_and_quote_survive_message_eviction(
+    session: AsyncSession, database: Database
+) -> None:
+    owner = await proposals.account(session)
+    source = proposals.email("source", at=proposals.SOURCE_AT)
+    await proposals.cache(session, owner, source)
+    await proposals.action(session, owner, [source], title="Prepare slides")
+    reply = proposals.email("reply")
+    key = await proposals.cache(session, owner, reply)
+    result = analyze("Cancel the slides.", CANCEL)
+    item = proposals.planned(reply, result, key)
+    assert await ProposalService(session).derive(owner, [item], proposals.ZONE) == 1
+    await session.execute(delete(MessageTable).where(MessageTable.id == key))
+    await session.commit()
+    async with database.session() as reopened:
+        (proposal,) = await ProposalService(reopened).pending()
+        assert (proposal.evidence, proposal.object_text) == ("Cancel", "slides")
+
+
 def test_deadline_evidence_cannot_silently_omit_a_stated_timezone() -> None:
     event = BUDGET.model_copy(
         update={
@@ -110,6 +137,13 @@ def test_deadline_evidence_cannot_silently_omit_a_stated_timezone() -> None:
         "Please do not cancel the slides.",
         "You mustn't cancel the slides.",
         "You shouldn’t cancel the slides.",
+        "We are unable to cancel the slides.",
+        "We refuse to cancel the slides.",
+        "I tried to cancel the slides.",
+        "I failed to cancel the slides.",
+        "Cancel the slides once the client approves.",
+        "Cancel the slides when the replacement arrives.",
+        "When the client approves,\ncancel the slides.",
         "Please cancel the slides. Actually, keep the slides.",
         "Cancel the slides. Please ignore that.",
         "Cancel the slides. Actually we still need them.",
@@ -138,6 +172,44 @@ def test_retractions_are_distinct_from_unrelated_neutral_replies() -> None:
     result = analyze("Ignore my last email. We still want the slides on January 8, 2027.")
     assert result.review_reason is FollowUpReview.RETRACTED
     assert analyze("Lunch is at noon.").review_reason is None
+    assert (
+        analyze("Please disregard our previous message!").review_reason is FollowUpReview.RETRACTED
+    )
+    assert analyze("Scratch that.").review_reason is FollowUpReview.AMBIGUOUS
+    scoped = analyze("Ignore my last email about parking.")
+    assert scoped.review_reason is FollowUpReview.AMBIGUOUS
+
+
+@pytest.mark.parametrize(
+    "intro",
+    [
+        "Do not ignore my last email.",
+        "Don't disregard the previous reply.",
+        "Should I ignore my last email?",
+        "If you agree, ignore my earlier email.",
+        "Never mind the parking arrangements.",
+    ],
+)
+def test_only_explicit_prior_message_retractions_retire_earlier_proposals(intro: str) -> None:
+    assert analyze(intro).review_reason is not FollowUpReview.RETRACTED
+    result = analyze(f"{intro} The budget is now due January 11, 2027.", BUDGET)
+    assert result.review_reason is None
+    assert result.events[0].deadline_date == date(2027, 1, 11)
+
+
+@pytest.mark.parametrize(("prefix", "limit"), [("", 25), ("", 29), ("x" * 3973 + ". ", 4000)])
+def test_truncated_conditions_cannot_turn_into_commands(prefix: str, limit: int) -> None:
+    original = f"{prefix}Please cancel the slides if the customer backs out. No decision yet."
+    prepared = prepare_body(
+        MessageBody(provider_message_id="reply", text=original, source=BodySource.PLAIN),
+        subject="Slides",
+        limit=limit,
+    )
+    assert prepared.truncated and "cancel the slides" in prepared.text
+    request = make_request(body_text=prepared.text, body_truncated=True, received_at_utc=RECEIVED)
+    candidate = good_candidate(request, events=(CANCEL,), evidence="cancel the slides")
+    result = validate_candidate(candidate, request)
+    assert not result.events and result.review_reason is FollowUpReview.AMBIGUOUS
 
 
 @pytest.mark.parametrize(
@@ -146,6 +218,8 @@ def test_retractions_are_distinct_from_unrelated_neutral_replies() -> None:
         ("The budget is fine, the report is due January 11, 2027.", "budget"),
         ("Keep the slides unchanged\nThe budget is now due January 11, 2027.", "slides"),
         ("The slides are fine\nThe budget is now due January 11, 2027.", "slides"),
+        ("The slides look good – the budget is due January 11, 2027.", "slides"),
+        ("The slides look good - the budget is due January 11, 2027.", "slides"),
     ],
 )
 def test_deadline_cannot_move_to_an_object_in_another_clause(body: str, wrong_object: str) -> None:
@@ -164,7 +238,7 @@ def test_matching_object_and_predicate_after_a_greeting_or_separate_statement() 
     ).events == (budget,)
 
 
-@pytest.mark.parametrize("clock", ["5", "5 p.m.", "noon", "midnight", "5:30 p.m."])
+@pytest.mark.parametrize("clock", ["5", "5 p.m.", "noon", "midnight", "5:30 p.m.", "5:30 p. m."])
 def test_unparsed_time_must_not_be_lost_or_misread_as_morning(clock: str) -> None:
     assert not analyze(f"The budget is due January 11, 2027 at {clock}. Thanks.", BUDGET).events
     phrase = f"tomorrow at {clock}"
@@ -247,6 +321,37 @@ def test_task_ownership_disambiguates_delivery_and_multiple_matches_abstain() ->
     assert match_task(event, [wait, TaskCandidate(10, "Get contract", "waiting_for")]) is None
 
 
+def test_delivery_requires_a_positive_statement_of_completion() -> None:
+    event = FollowUpCandidate(
+        kind=FollowUpKind.DELIVERED, object_text="budget", evidence="budget done"
+    )
+    assert not analyze("Please get the budget done by Friday.", event).events
+    assert not analyze("We need the budget done by Friday.", event).events
+    completed = event.model_copy(update={"evidence": "budget is done"})
+    assert not analyze("Please ensure the budget is done by Friday.", completed).events
+    assert analyze("The budget is done. Thanks for your patience.", completed).events
+
+
+@pytest.mark.parametrize(
+    ("obj", "wrong", "right"),
+    [
+        ("Invoice 4", "Pay Invoice 8", "Pay Invoice 4"),
+        ("Team A", "Notify Team B", "Notify Team A"),
+        ("Team B", "Notify Team A", "Notify Team B"),
+        ("AB-123 budget", "Send AB-123 slides", "Send AB-123 budget"),
+        ("AB-123 budget", "Send AB-124 budget", "Send AB-123 budget"),
+    ],
+)
+def test_object_labels_and_other_words_must_all_match(obj: str, wrong: str, right: str) -> None:
+    candidate = CANCEL.model_copy(update={"object_text": obj, "evidence": f"cancel {obj}"})
+    (event,) = analyze(f"Please cancel {obj}. Thanks for the update.", candidate).events
+    unrelated = TaskCandidate(1, wrong, "mine")
+    exact = TaskCandidate(2, right, "mine")
+    assert match_task(event, [unrelated]) is None
+    assert match_task(event, [unrelated, exact]) == 2
+    assert matching_task_ids(event, [unrelated, exact, TaskCandidate(3, right, "mine")]) == {2, 3}
+
+
 def test_truncated_identifier_is_rejected_before_matching() -> None:
     event = CANCEL.model_copy(update={"object_text": "INV-76", "evidence": "Cancel INV-76"})
     assert not analyze("Please cancel INV-76-3. Thanks.", event).events
@@ -304,6 +409,7 @@ def test_resolve_in_owner_zone_even_when_model_omits_a_date(phrase: str, day: da
         "Monday",
         "last Friday",
         "next Friday",
+        "Friday the 15th",
         "after tomorrow",
         "February 30, 2027",
         "tomorrow or Friday",
@@ -321,3 +427,60 @@ def test_no_guessed_deadline(phrase: str) -> None:
         deadline_text=phrase,
     )
     assert not analyze(f"The slides are now due {phrase} instead.", raw).events
+
+
+@pytest.mark.parametrize("quote", ["2027-01-04", "from 2027-01-04 to Jan 12"])
+def test_old_date_is_not_the_destination_of_a_move(quote: str) -> None:
+    body = "The budget deadline moved from 2027-01-04 to Jan 12"
+    raw = BUDGET.model_copy(
+        update={"evidence": body, "deadline_text": quote, "deadline_date": None}
+    )
+    assert not analyze(f"{body}. Thanks very much for checking.", raw).events
+
+
+@pytest.mark.parametrize(
+    ("actual", "quoted", "zone"),
+    [
+        ("5:30 p. m.", "5:30", None),
+        ("5 PM UTC+2", "5 PM UTC+2", "UTC"),
+        ("5 PM UTC+2", "5 PM UTC", "UTC"),
+        ("5 PM UTC-05:00", "5 PM UTC", "UTC"),
+        ("5 PM UTC", "5 PM", None),
+    ],
+)
+def test_no_partial_zone_or_meridian(actual: str, quoted: str, zone: str | None) -> None:
+    phrase = f"tomorrow at {quoted}"
+    raw = FollowUpCandidate(
+        kind=FollowUpKind.NEW_DEADLINE,
+        object_text="budget",
+        evidence=f"due {phrase}",
+        deadline_text=phrase,
+        stated_timezone=zone,
+    )
+    assert not analyze(f"The budget is now due tomorrow at {actual} instead. Thanks.", raw).events
+
+
+@pytest.mark.parametrize(
+    ("phrase", "zone", "instant"),
+    [
+        ("2027-03-14 at 02:30", None, None),
+        ("2027-11-07 at 01:30", None, None),
+        ("2027-03-14 at 03:30", None, datetime(2027, 3, 14, 7, 30, tzinfo=UTC)),
+        ("2027-03-14 at 02:30 UTC", "UTC", datetime(2027, 3, 14, 2, 30, tzinfo=UTC)),
+    ],
+)
+def test_follow_up_clocks_require_one_real_instant(
+    phrase: str, zone: str | None, instant: datetime | None
+) -> None:
+    raw = FollowUpCandidate(
+        kind=FollowUpKind.NEW_DEADLINE,
+        object_text="budget",
+        evidence=f"due {phrase}",
+        deadline_text=phrase,
+        stated_timezone=zone,
+    )
+    result = analyze(f"The budget is now due {phrase} instead. Thanks.", raw)
+    if instant is None:
+        assert not result.events and result.review_reason is FollowUpReview.UNSUPPORTED
+    else:
+        assert result.events[0].deadline_at_utc == instant

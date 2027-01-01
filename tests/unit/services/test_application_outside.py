@@ -370,9 +370,15 @@ async def test_the_application_drops_blocked_senders_even_if_the_thread_service_
             excluded_senders: Sequence[str] = (),
             tracked: Sequence[TrackedThread] | None = None,
             read_threads: Collection[str],
+            resume_policy: tuple[str, str, str] | None = None,
         ) -> list[NormalizedMessage]:
             return await super().outside_replies(
-                account, window, limit=limit, tracked=tracked, read_threads=read_threads
+                account,
+                window,
+                limit=limit,
+                tracked=tracked,
+                read_threads=read_threads,
+                resume_policy=resume_policy,
             )
 
     leaky = ApplicationService(

@@ -100,6 +100,25 @@ def outside_count(brief: DailyDigest | SavedBriefSummary) -> int:
     return sum(item.section is DigestSection.FOLLOW_UPS for item in brief.items)
 
 
+async def refresh_derivation(
+    session: AsyncSession, brief: DailyDigest, account_id: int, generation: str
+) -> DailyDigest:
+    """Show the committed task matches and review flags for this exact save."""
+    saved = await session.scalar(
+        select(DigestTable)
+        .where(
+            DigestTable.account_id == account_id,
+            DigestTable.local_date == brief.local_date,
+            DigestTable.generation == generation,
+            DigestTable.derivation_state == "complete",
+        )
+        .execution_options(populate_existing=True)
+    )
+    if saved is None:
+        return brief.model_copy(update={"updates_need_review": True})
+    return await DigestRepository(session).load_domain(saved, brief.account_id)
+
+
 class BriefHistory:
     """Read saved Gmail briefs; nothing here contacts Gmail or an AI provider."""
 
@@ -142,6 +161,7 @@ class BriefHistory:
                 await ProposalService(self._session).retry(
                     account, brief.local_date, generation=generation
                 )
+                return await refresh_derivation(self._session, brief, account.id, generation)
             except Exception:
                 await self._session.rollback()
                 return brief.model_copy(update={"updates_need_review": True})

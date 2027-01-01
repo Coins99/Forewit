@@ -45,7 +45,7 @@ from mailbrief.services.consent import (
     local_disclosure_lines,
 )
 from mailbrief.services.digest import IN_BRIEF, DigestService
-from mailbrief.services.history import BriefDateError, check_brief_date
+from mailbrief.services.history import BriefDateError, check_brief_date, refresh_derivation
 from mailbrief.services.preferences import PreferencesService
 from mailbrief.services.proposals import ProposalService
 from mailbrief.services.ranking import MAX_SHORTLIST_SIZE
@@ -305,6 +305,7 @@ class BriefService:
         carried, carried_outside = await self._digests.carried(account.id, window.local_date)
         sync, shortlist = await self._application.prepare_daily_shortlist(
             pinned_account=account,
+            resume_policy=self._analysis.cache_policy,
             tz_key=window.timezone_name,
             now_utc=now,
             include_ids=include_ids,
@@ -562,6 +563,9 @@ class BriefService:
                     raise OperationStopped
                 created = await self._proposals.retry(
                     account, window.local_date, generation=basis.generation
+                )
+                digest = await refresh_derivation(
+                    self._session, digest, account.id, basis.generation
                 )
             except Exception as exc:
                 await self._session.rollback()

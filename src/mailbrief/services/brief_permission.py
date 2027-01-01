@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Self
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from mailbrief.domain.analysis import AnalysisRequest
 from mailbrief.domain.preferences import OwnerPreferences, sender_excluded
@@ -14,6 +15,16 @@ from mailbrief.ports.email_provider import EmailProvider
 from mailbrief.services.preferences import PreferencesService
 from mailbrief.storage.repositories import ConsentRepository
 from mailbrief.storage.tables import AccountTable, AIConsentTable
+
+# A change can commit while a permission reader closes or the mail account
+# is awaited. Count ORM commits synchronously, including bulk consent updates.
+_commit_revision = 0
+
+
+@event.listens_for(Session, "after_commit")
+def _committed(_session: Session) -> None:
+    global _commit_revision
+    _commit_revision += 1
 
 
 @dataclass(frozen=True)
@@ -128,13 +139,19 @@ class BriefPermission:
     async def allowed(self) -> bool:
         if self._stopped or (self.cancel is not None and self.cancel.is_set()):
             return False
-        # No shared identity map or transaction with the asynchronous writer.
-        async with AsyncSession(bind=self.session.bind) as reader:
-            current = await PreferencesService(reader).get()
-            grant = await authority(reader, self.account_id, self.provider, self.disclosure)
-        # Closing the reader can yield. Check the account and cancellation only
-        # after that cleanup, with no further await before the dispatch decision.
-        account = await self.mail.current_account()
+        # Retry once on a concurrent commit (possibly unrelated). Fail closed
+        # under continued contention. No awaits between the final checks and return.
+        for _ in range(2):
+            revision = _commit_revision
+            async with AsyncSession(bind=self.session.bind) as reader:
+                current = await PreferencesService(reader).get()
+                grant = await authority(reader, self.account_id, self.provider, self.disclosure)
+            account = await self.mail.current_account()
+            if revision == _commit_revision:
+                break
+        else:
+            self._stopped = True
+            return False
         self._stopped = (
             self._stopped
             or (self.cancel is not None and self.cancel.is_set())
