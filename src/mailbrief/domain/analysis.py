@@ -11,7 +11,7 @@ from mailbrief.domain.bodies import MAX_ANALYSIS_CHARS
 from mailbrief.domain.common import DomainModel, normalize_utc
 from mailbrief.domain.messages import EmailContact
 
-ANALYSIS_SCHEMA_VERSION: Final = "10"  # Stricter object, polarity and wall-time validation.
+ANALYSIS_SCHEMA_VERSION: Final = "11"  # Scope conflicting references to their matching tasks.
 MAX_FOLLOW_UPS: Final = 3
 
 # Limits shared by the analysis contract, the brief and storage.
@@ -265,6 +265,16 @@ class FollowUpEvent(DeadlineFields):
     object_text: str = Field(min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False)
     evidence: str = Field(min_length=2, max_length=FOLLOW_UP_EVIDENCE_CHARS, repr=False)
 
+    def same_change(self, other: "FollowUpEvent") -> bool:
+        """Compare resolved effects independently of the wording used to support them."""
+        return (
+            self.kind == other.kind
+            and self.deadline_precision == other.deadline_precision
+            and self.deadline_date == other.deadline_date
+            and self.deadline_at_utc == other.deadline_at_utc
+            and self.deadline_timezone == other.deadline_timezone
+        )
+
     @model_validator(mode="after")
     def validate_kind(self) -> Self:
         if self.kind is FollowUpKind.NONE:
@@ -365,6 +375,18 @@ class ActionSuggestion(DeadlineFields):
         return self
 
 
+type HeldReferences = Annotated[
+    tuple[
+        Annotated[
+            tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")], ...],
+            Field(min_length=1, max_length=FOLLOW_UP_EVIDENCE_CHARS),
+        ],
+        ...,
+    ],
+    Field(max_length=MAX_FOLLOW_UPS),
+]
+
+
 class MessageAnalysis(DeadlineFields):
     """Validated structured analysis of one message."""
 
@@ -384,6 +406,8 @@ class MessageAnalysis(DeadlineFields):
     suggestions: tuple[ActionSuggestion, ...] = ()
     events: tuple[FollowUpEvent, ...] = Field(default=(), max_length=MAX_FOLLOW_UPS)
     review_reason: FollowUpReview | None = None
+    # Local matching only. Ambiguous references can block an offer, never create one.
+    held_references: HeldReferences = Field(default=(), repr=False)
     # Compatibility fields for v7 history and consumers showing a single event.
     follow_up: FollowUpKind = FollowUpKind.NONE
     follow_up_evidence: str | None = Field(

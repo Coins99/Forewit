@@ -150,13 +150,15 @@ def _unchanged_support(
     if previous is None or previous.output_version != proposal.output_version:
         return False
     try:
-        events, _, _ = unpack_events(previous.events_json, previous.evidence)
+        events, _, _, _ = unpack_events(previous.events_json, previous.evidence)
     except (ValueError, TypeError):
         return False
     matched = [
         event
         for event in events
-        if event.kind.value == proposal.kind and event.evidence == proposal.evidence
+        if event.kind.value == proposal.kind
+        and event.evidence == proposal.evidence
+        and (proposal.object_text is None or event.object_text == proposal.object_text)
     ]
     return len(matched) == 1 and matched[0] in new.events
 

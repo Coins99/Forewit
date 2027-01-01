@@ -834,10 +834,11 @@ class AnalysisRepository:
             if deadline_text is not None:
                 precision = DeadlinePrecision.UNRESOLVED
             deadline_date = deadline_at_utc = deadline_timezone = None
-        events, review, scalar = unpack_events(row.events_json, row.evidence)
+        events, review, scalar, held = unpack_events(row.events_json, row.evidence)
         return MessageAnalysis(
             events=events,
             review_reason=review,
+            held_references=held,
             message_key=message_key,
             category=AnalysisCategory(row.category),
             summary=row.summary,
@@ -1200,7 +1201,7 @@ class DigestRepository:
             clarify = False
             if analysis_table is not None and analysis_table.events_json:
                 try:
-                    _, reason, _ = unpack_events(
+                    _, reason, _, _ = unpack_events(
                         analysis_table.events_json, analysis_table.evidence
                     )
                     clarify = reason == "ambiguous"

@@ -11,6 +11,7 @@ from mailbrief.domain.analysis import (
     FollowUpEvent,
     FollowUpKind,
     FollowUpReview,
+    HeldReferences,
     MessageAnalysis,
 )
 from mailbrief.domain.common import DomainModel
@@ -31,6 +32,7 @@ class _Payload(DomainModel):
     excerpts: tuple[str, ...] = Field(max_length=MAX_FOLLOW_UPS * 2)
     review: FollowUpReview | None
     scalar: bool
+    held: HeldReferences = ()
 
 
 def pack_events(analysis: MessageAnalysis) -> dict[str, object] | None:
@@ -59,16 +61,17 @@ def pack_events(analysis: MessageAnalysis) -> dict[str, object] | None:
         "events": children,
         "excerpts": pool[1:],
         "review": analysis.review_reason,
+        "held": analysis.held_references,
         "scalar": bool(analysis.events and analysis.follow_up is not FollowUpKind.NONE),
     }
 
 
 def unpack_events(
     data: dict[str, object] | None, evidence: str
-) -> tuple[tuple[FollowUpEvent, ...], FollowUpReview | None, bool]:
+) -> tuple[tuple[FollowUpEvent, ...], FollowUpReview | None, bool, HeldReferences]:
     """Fail closed on malformed positions, spans or deadlines, including on a cache hit."""
     if data is None:
-        return (), None, False
+        return (), None, False, ()
     payload = _Payload.model_validate(data)
     pool = (evidence, *payload.excerpts)
     used = {0}
@@ -93,4 +96,4 @@ def unpack_events(
         or (payload.scalar and len(events) != 1)
     ):
         raise ValueError("invalid event storage")
-    return tuple(events), payload.review, payload.scalar
+    return tuple(events), payload.review, payload.scalar, payload.held

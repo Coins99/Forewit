@@ -8,6 +8,7 @@ text.
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Final
 from zoneinfo import ZoneInfo
@@ -26,6 +27,7 @@ from mailbrief.domain.actions import (
 )
 from mailbrief.domain.analysis import (
     ANALYSIS_SCHEMA_VERSION,
+    MAX_FOLLOW_UPS,
     DeadlinePrecision,
     FollowUpEvent,
     FollowUpKind,
@@ -54,7 +56,12 @@ from mailbrief.storage.tables import (
     MessageTable,
     ThreadCoverageTable,
 )
-from mailbrief.text.clauses import TaskCandidate, matching_task_ids
+from mailbrief.text.clauses import (
+    TaskCandidate,
+    matching_task_ids,
+    object_fingerprint,
+    term_fingerprints,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,31 +141,69 @@ def _same_effect(row: ActionProposalTable, event: FollowUpEvent) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Match:
+    event: FollowUpEvent
+    repeat_keys: list[str] | None
+
+
+def _coalesce(events: list[FollowUpEvent], previous: ActionProposalTable | None) -> _Match | None:
+    """Keep one real quote, preferring existing support across reordered analyses."""
+
+    def order(event: FollowUpEvent) -> tuple[bool, int, str, str]:
+        retained = (
+            previous is not None
+            and previous.object_text == event.object_text
+            and previous.evidence == event.evidence
+        )
+        return not retained, -len(event.object_text), event.object_text, event.evidence
+
+    primary = min(events, key=order)
+    keys = {object_fingerprint(e.object_text) for e in events}
+    # A new analysis may omit an alternate reference. Forgetting it would let
+    # a later replay transfer the owner's decision to a newly created task.
+    if previous is not None and _same_effect(previous, primary):
+        keys.update(previous.repeat_keys or ())
+        if previous.object_text:
+            keys.add(object_fingerprint(previous.object_text))
+    if len(keys) > MAX_FOLLOW_UPS:
+        return None
+    keys.remove(object_fingerprint(primary.object_text))
+    return _Match(primary, sorted(keys) or None)
+
+
+def _decided(row: ActionProposalTable, event: FollowUpEvent) -> bool:
+    """A decision covers all the references that supported the original change."""
+    if row.state == ProposalState.PENDING.value or not _same_effect(row, event):
+        return False
+    if row.object_text is None:
+        return row.evidence == event.evidence
+    key = object_fingerprint(event.object_text)
+    return key == object_fingerprint(row.object_text) or key in (row.repeat_keys or ())
+
+
 def _match_events(
     analysis: MessageAnalysis,
     tasks: Sequence[TaskCandidate],
     same_message: Sequence[ActionProposalTable],
     collisions: set[tuple[int, str]],
     key: str,
-) -> tuple[dict[int, FollowUpEvent], bool, bool]:
+) -> tuple[dict[int, _Match], bool, bool]:
     """Return unambiguous changes and distinguish no matching task from conflicting ones."""
-    matches: dict[int, FollowUpEvent] = {}
+    groups: dict[int, list[FollowUpEvent]] = {}
     contested: set[int] = set()
+    if analysis.held_references:
+        for task in tasks:
+            terms = set(term_fingerprints(task.title))
+            if any(terms.issuperset(ref) for ref in analysis.held_references):
+                contested.add(task.action_id)
     unclear = analysis.review_reason is not None or (
         not analysis.events and analysis.follow_up is not FollowUpKind.NONE
     )
     for event in analysis.events:
         # Applying the update makes the message a source. It can no longer
         # match that task, but its event must not transfer to another task.
-        if any(
-            row.state != ProposalState.PENDING.value
-            and _same_effect(row, event)
-            and (
-                row.object_text == event.object_text
-                or (row.object_text is None and row.evidence == event.evidence)
-            )
-            for row in same_message
-        ):
+        if any(_decided(row, event) for row in same_message):
             continue
         targets = matching_task_ids(event, tasks)
         if len(targets) != 1:
@@ -168,12 +213,20 @@ def _match_events(
         target = targets.pop()
         if (target, key) in collisions:
             unclear = True
-        elif target in matches:
+        elif target in groups and not groups[target][0].same_change(event):
             contested.add(target)
         else:
-            matches[target] = event
-    for target in contested:
-        matches.pop(target, None)
+            groups.setdefault(target, []).append(event)
+    previous = {(row.action_id, row.kind): row for row in same_message}
+    matches = {}
+    for target, events in groups.items():
+        if target in contested:
+            continue
+        matched = _coalesce(events, previous.get((target, events[0].kind.value)))
+        if matched is None:
+            contested.add(target)
+        else:
+            matches[target] = matched
     return matches, not unclear and not contested, bool(contested)
 
 
@@ -493,7 +546,7 @@ class ProposalService:
                 if prior.provider_message_id == key:
                     if prior.state == ProposalState.PENDING.value:
                         supported = matches.get(prior.action_id)
-                        if supported is not None and _same_effect(prior, supported):
+                        if supported is not None and _same_effect(prior, supported.event):
                             prior.match_pending = False
                         elif supported is not None or not reviewed or analysis_id is not None:
                             # In-memory partial signals have no authoritative output
@@ -511,7 +564,8 @@ class ProposalService:
             if withdrawn:
                 continue
             used = proposed.setdefault(key, set())
-            for target, event in matches.items():
+            for target, match in matches.items():
+                event = match.event
                 action = candidates[target]
                 previous = [row for row in related if row.action_id == target]
                 same = [row for row in same_message if row.action_id == target]
@@ -534,6 +588,7 @@ class ProposalService:
                         and existing.evidence == event.evidence
                         and existing.object_text == event.object_text
                     ):
+                        existing.repeat_keys = match.repeat_keys
                         continue
                 # A reply confirming the existing deadline leaves no proposal row.
                 # Keep its receipt time scoped to this action and thread so a late
@@ -554,6 +609,7 @@ class ProposalService:
                 for old in same:
                     old.superseded_by = key
                 row = _new_row(action, account, message, message_id, event, timezone_name, now)
+                row.repeat_keys = match.repeat_keys
                 row.basis_analysis_id = analysis_id
                 row.output_version = version
                 if existing is not None:

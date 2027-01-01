@@ -61,6 +61,7 @@ The additive chain starts at `20261114_0040`.
 | `20261231_0045` | Add account-scoped thread generation and completeness records. |
 | `20261231_0046` | Add the nullable deadline confirmation timestamp to action sources. A confirmation uses no proposal slot and stores no message text. |
 | `20270101_0047` | Track analysis selection, message ambiguity, thread retractions, proposal objects and pending matches. |
+| `20270101_0048` | Add nullable `repeat_keys` to proposals. Existing rows retain their original evidence and decisions. |
 
 Legacy scalar signals remain readable. They cannot create new proposals.
 Older digests have no jobs and legacy pending decisions lack authority to apply.
@@ -76,6 +77,15 @@ for the same task and effect after a quote change, edit, restore or return
 to an earlier output. Preserve independent blockers, decisions and lifetime
 slots. A changed deadline or time zone for the same message still requires
 manual review. Never reuse an ID to apply a change the owner never saw.
+
+Several independently supported references can lead to the same proposal.
+Store one object and quote, plus matching fingerprints for up to two alternate
+references. Preserve those fingerprints on an equivalent reanalysis even if
+one reference is absent. If new references exceed that bound, withhold the
+proposal for review. Applying or dismissing covers the whole group. Replaying
+the same change cannot give another task a second chance to claim an alias.
+Use the exact object as well as the quote to identify a retained event when
+two events share the same supporting phrase.
 
 An applied event remains handled even after the reply becomes a task source.
 The other tasks in its thread keep their own offers. Report the number of

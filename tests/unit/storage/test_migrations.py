@@ -1309,8 +1309,8 @@ def test_the_m8_chain_round_trips_with_m7_data(tmp_path: Path) -> None:
         command.upgrade(config, "head")
         assert _earlier_columns(_rows(path, kept), before) == before
         assert _query(path, "PRAGMA foreign_key_check") == []
-        assert ScriptDirectory.from_config(config).get_heads() == ["20270101_0047"]
-        assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0047",)]
+        assert ScriptDirectory.from_config(config).get_heads() == ["20270101_0048"]
+        assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0048",)]
 
         command.downgrade(config, "20260928_0008")
         assert _rows(path, kept) == before
@@ -1482,7 +1482,7 @@ def test_inbox_checkpoint_upgrade_preserves_project_schema(tmp_path: Path) -> No
     before = _schema(path)
     command.upgrade(config, "head")
     assert "inbox_scan_messages" in table_names(path)
-    assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0047",)]
+    assert _query(path, "SELECT version_num FROM alembic_version") == [("20270101_0048",)]
     assert len(_query(path, "PRAGMA foreign_key_list(inbox_scan_messages)")) == 2
     command.check(config)
     command.downgrade(config, "20261014_0016")
@@ -2048,6 +2048,7 @@ def test_populated_0040_keeps_digest_and_decisions_without_new_authority(tmp_pat
     assert _earlier_columns(after, before) == before
     assert _query(path, "SELECT grant_epoch,auto_send_limit FROM ai_consents") == [(1, 0)]
     assert _query(path, "SELECT deadline_confirmed_at_utc FROM action_sources") == [(None,)]
+    assert _query(path, "SELECT repeat_keys FROM action_proposals") == [(None,), (None,)]
     assert _query(path, "SELECT generation,derivation_state FROM digests") == [(None, None)]
     assert _query(path, "SELECT basis_revision,state FROM action_proposals ORDER BY id") == [
         (None, "pending"),

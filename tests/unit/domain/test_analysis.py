@@ -91,7 +91,7 @@ def candidate_values(**overrides: object) -> dict[str, object]:
 
 
 def test_schema_version_is_pinned() -> None:
-    assert ANALYSIS_SCHEMA_VERSION == "10"
+    assert ANALYSIS_SCHEMA_VERSION == "11"
 
 
 def test_message_analysis_round_trips_as_json() -> None:

@@ -941,6 +941,7 @@ class ActionProposalTable(DeadlineColumns, Base):
     received_at_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     previous_json: Mapped[dict[str, str | None] | None] = mapped_column(JSON)
     object_text: Mapped[str | None] = mapped_column(String(160))
+    repeat_keys: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     basis_revision: Mapped[int | None] = mapped_column(Integer)
     basis_policy: Mapped[str | None] = mapped_column(String(32))
     output_version: Mapped[int | None] = mapped_column(Integer)

@@ -43,6 +43,7 @@ from mailbrief.domain.analysis import (
     FollowUpEvent,
     FollowUpKind,
     FollowUpReview,
+    HeldReferences,
     MessageAnalysis,
 )
 from mailbrief.domain.bodies import BodyStatus, PreparedBody
@@ -81,10 +82,12 @@ from mailbrief.storage.verification import backfill, verified_rows
 from mailbrief.text.change_dates import source_date
 from mailbrief.text.clauses import (
     event_verb,
+    has_joint_support,
     legacy_object,
     live_clauses,
     retracts,
     support,
+    term_fingerprints,
     unclear_reversal,
 )
 from mailbrief.text.matching import appears_in
@@ -189,7 +192,7 @@ def validate_candidate(candidate: AnalysisCandidate, request: AnalysisRequest) -
         raise ValueError("evidence must quote the email")
     # Strictly under the share: a 100-character body stores at most 79 characters.
     budget = max(0, min(EVIDENCE_TOTAL_CHARS, (4 * len(request.body_text) - 1) // 5))
-    events, reason, remaining = _validated_events(candidate, request, budget)
+    events, reason, remaining, held = _validated_events(candidate, request, budget)
     evidence_cap = min(EVIDENCE_STORE_CHARS, remaining)
     # Two characters is the shortest a cut quote can be (one, then "…"). A body of one or
     # two characters leaves room for one at most, so the email stores no evidence at all,
@@ -223,6 +226,7 @@ def validate_candidate(candidate: AnalysisCandidate, request: AnalysisRequest) -
         suggestions=_suggestions(candidate.actions, request, evidence_budget=budget),
         events=events,
         review_reason=reason,
+        held_references=held,
         follow_up=only.kind if only is not None else FollowUpKind.NONE,
         follow_up_evidence=only.evidence if only is not None else None,
     )
@@ -289,7 +293,10 @@ def _event_date(
 
 
 def _validate_event(
-    candidate: FollowUpCandidate, request: AnalysisRequest, clauses: Sequence[str]
+    candidate: FollowUpCandidate,
+    request: AnalysisRequest,
+    clauses: Sequence[str],
+    other_quotes: Sequence[str] = (),
 ) -> tuple[FollowUpEvent | None, FollowUpReview | None]:
     quote = _quote(candidate.evidence, request)
     obj = clean_generated_text(_trim_evidence(candidate.object_text))
@@ -297,7 +304,7 @@ def _validate_event(
         return None, FollowUpReview.UNSUPPORTED
     if len(obj) > FOLLOW_UP_EVIDENCE_CHARS:
         return None, FollowUpReview.UNSUPPORTED
-    clause, reason = support(clauses, candidate.kind, quote, obj)
+    clause, reason = support(clauses, candidate.kind, quote, obj, other_quotes)
     if clause is None:
         return None, reason
     deadline = _event_date(candidate, clause.text, clause.quote, request)
@@ -344,7 +351,7 @@ def _compact(event: FollowUpEvent) -> FollowUpEvent:
 
 def _validated_events(
     candidate: AnalysisCandidate, request: AnalysisRequest, budget: int
-) -> tuple[tuple[FollowUpEvent, ...], FollowUpReview | None, int]:
+) -> tuple[tuple[FollowUpEvent, ...], FollowUpReview | None, int, HeldReferences]:
     clauses = live_clauses(request.body_text)
     retraction = retracts(clauses)
     # An omitted continuation can qualify a command or refer back to it. Keep
@@ -353,34 +360,51 @@ def _validated_events(
         request.body_truncated
         and (retraction or candidate.events or candidate.follow_up is not FollowUpKind.NONE)
     ):
-        return (), FollowUpReview.AMBIGUOUS, budget
+        return (), FollowUpReview.AMBIGUOUS, budget, ()
     if retraction:
-        return (), FollowUpReview.RETRACTED, budget
+        return (), FollowUpReview.RETRACTED, budget, ()
     proposed = candidate.events
     if candidate.follow_up is not FollowUpKind.NONE:
         if proposed:
-            return (), FollowUpReview.AMBIGUOUS, budget
+            return (), FollowUpReview.AMBIGUOUS, budget, ()
         proposed = (_legacy_event(candidate),)
     if len(proposed) > MAX_FOLLOW_UPS:
-        return (), FollowUpReview.OVER_BUDGET, budget
+        return (), FollowUpReview.OVER_BUDGET, budget, ()
     unique: dict[str, FollowUpEvent] = {}
     conflicts: set[str] = set()
     reason = None
     for raw in proposed:
-        event, rejected = _validate_event(raw, request, clauses)
+        obj = clean_generated_text(_trim_evidence(raw.object_text))
+        alternates = [
+            quote
+            for sibling in proposed
+            if sibling is not raw
+            and sibling.kind == raw.kind
+            and clean_generated_text(_trim_evidence(sibling.object_text)).casefold()
+            == obj.casefold()
+            and (quote := _quote(sibling.evidence, request))
+            and 2 <= len(quote) <= FOLLOW_UP_EVIDENCE_CHARS
+        ]
+        event, rejected = _validate_event(raw, request, clauses, alternates)
         if event is None:
             reason = rejected
+            if len(obj) <= FOLLOW_UP_EVIDENCE_CHARS and (
+                alternates
+                or (
+                    rejected is FollowUpReview.AMBIGUOUS
+                    and has_joint_support(clauses, obj, _quote(raw.evidence, request) or "")
+                )
+            ):
+                conflicts.add(obj.casefold())
             continue
         key = event.object_text.casefold()
         prior = unique.get(key)
         if prior:
-            if (
-                prior.kind != event.kind
-                or prior.deadline_date != event.deadline_date
-                or prior.deadline_at_utc != event.deadline_at_utc
-            ):
+            if not prior.same_change(event):
                 conflicts.add(key)
                 reason = FollowUpReview.AMBIGUOUS
+            elif (len(event.evidence), event.evidence) < (len(prior.evidence), prior.evidence):
+                unique[key] = event
             continue
         unique[key] = event
     pool = [event for key, event in unique.items() if key not in conflicts]
@@ -396,9 +420,17 @@ def _validated_events(
     for event in pool:
         if _stored_characters("", [*accepted, event]) > budget - 2:
             reason = FollowUpReview.OVER_BUDGET
+            # A dropped instruction can still contradict another name for this task.
+            conflicts.add(event.object_text.casefold())
             continue
         accepted.append(event)
-    return tuple(accepted), reason, budget - _stored_characters("", accepted)
+    held = tuple(terms for key in sorted(conflicts) if (terms := term_fingerprints(key)))
+    return (
+        tuple(accepted),
+        reason,
+        budget - _stored_characters("", accepted),
+        held if accepted else (),
+    )
 
 
 def _suggestions(

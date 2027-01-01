@@ -1,5 +1,6 @@
 """Conservative, local checks for instructions and the object a task describes."""
 
+import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -212,8 +213,19 @@ class SupportedClause:
     obj: str
 
 
+def has_joint_support(clauses: Sequence[str], obj: str, quote: str) -> bool:
+    """Allow a conflict to block another match only with a local object and quote."""
+    return bool(obj and quote) and any(
+        _whole(obj, piece) and _whole(quote, piece) for piece in map(clean_generated_text, clauses)
+    )
+
+
 def support(
-    clauses: Sequence[str], kind: FollowUpKind, quote: str, obj: str
+    clauses: Sequence[str],
+    kind: FollowUpKind,
+    quote: str,
+    obj: str,
+    other_quotes: Sequence[str] = (),
 ) -> tuple[SupportedClause | None, FollowUpReview | None]:
     """Find a unique positive clause supporting both this object and this kind."""
     if kind not in _EVENTS or not _terms(obj):
@@ -238,6 +250,10 @@ def support(
             return None, FollowUpReview.AMBIGUOUS
         span = _whole(quote, piece)
         if not span:
+            # Each alternate quote must pass validation in its own right. A rejected
+            # sibling withholds this object when the candidates are combined.
+            if any(_whole(other, piece) for other in other_quotes):
+                continue
             # A separately stated reversal must block a seemingly good excerpt.
             if any(pattern.search(check) for pattern in _EVENTS.values()):
                 return None, FollowUpReview.AMBIGUOUS
@@ -273,6 +289,16 @@ class TaskCandidate:
     action_id: int
     title: str
     ownership: str
+
+
+def term_fingerprints(text: str) -> tuple[str, ...]:
+    """Allow a later task match to be withheld without retaining a rejected excerpt."""
+    return tuple(sorted(hashlib.sha256(term.encode()).hexdigest() for term in _terms(text)))
+
+
+def object_fingerprint(text: str) -> str:
+    """Remember a coalesced reference using the same terms as task matching."""
+    return hashlib.sha256(" ".join(sorted(_terms(text))).encode()).hexdigest()
 
 
 def matching_task_ids(event: FollowUpEvent, tasks: Sequence[TaskCandidate]) -> set[int]:
