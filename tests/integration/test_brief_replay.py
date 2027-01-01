@@ -269,7 +269,7 @@ async def test_stream(session: AsyncSession, case: Record) -> None:
     await replay(session, case, early_reuse=True, single_change=False)
 
 
-@pytest.mark.parametrize("early_reuse", [False], ids=["GA"])
+@pytest.mark.parametrize("early_reuse", [False, True], ids=["GA", "GB"])
 @pytest.mark.parametrize("case", SINGLE_CHANGE, ids=[case["id"] for case in SINGLE_CHANGE])
 async def test_single_change_stream(session: AsyncSession, case: Record, early_reuse: bool) -> None:
     """Exercise the earlier contracts on today's services, without any plural inputs."""
@@ -398,7 +398,7 @@ async def replay(
             assert remaining.deadline_date == date(2027, 1, 11)
 
 
-@pytest.mark.parametrize("early_reuse", [False, True], ids=["GA", "default"])
+@pytest.mark.parametrize("early_reuse", [False, True], ids=["GA", "GB"])
 @pytest.mark.parametrize("stale", [False, True])
 async def test_reopen_interrupted_digest_without_transport(
     session: AsyncSession, stale: bool, early_reuse: bool

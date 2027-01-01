@@ -9,22 +9,15 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mailbrief.config import Settings
 from mailbrief.domain.briefs import BriefRunResult, BriefStatus, TransmissionPreview
-from mailbrief.providers.gmail.client import MESSAGES_URL, GmailClient
+from mailbrief.providers.gmail.client import MESSAGES_URL, THREADS_URL, GmailClient
 from mailbrief.providers.gmail.provider import GmailProvider
-from mailbrief.services.analysis import AnalysisService
-from mailbrief.services.application import ApplicationService
-from mailbrief.services.bodies import BodyService
-from mailbrief.services.brief import BriefService
-from mailbrief.services.digest import DigestService
+from mailbrief.services.brief import compose_brief
 from mailbrief.services.proposals import ProposalService
 from mailbrief.storage.actions import ActionRepository
 from mailbrief.storage.database import Database
-from mailbrief.storage.repositories import (
-    AccountRepository,
-    MessageRepository,
-    SyncRunRepository,
-)
+from mailbrief.storage.repositories import AccountRepository, MessageRepository
 from mailbrief.storage.tables import ActionTable, AnalysisTable, DigestItemTable
 from tests.unit.providers.gmail.body_fixtures import encode, message, part
 from tests.unit.providers.gmail.metadata_fixtures import (
@@ -74,9 +67,25 @@ class Mailbox:
         self.full.clear()
         self.parts.clear()
 
+    def _metadata(self, key: str) -> dict[str, object]:
+        result = metadata(key, received=NOW - timedelta(minutes=10 - IDS.index(key)))
+        if key == "m1":
+            result["threadId"] = "thread_m0"
+        if revision := self.revisions[key]:
+            result["historyId"] = revision
+        if key in self.read:
+            result["labelIds"] = ["IMPORTANT", "INBOX"]
+        return result
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         url = str(request.url.copy_with(query=None))
+        if url == f"{THREADS_URL}/thread_m0":
+            assert request.url.params["format"] == "metadata"
+            assert "historyId" in request.url.params["fields"]
+            self.metadata.append("thread_m0")
+            messages = [self._metadata(key) for key in ("m0", "m1")]
+            return httpx.Response(200, json={"id": "thread_m0", "messages": messages})
         assert url.startswith(MESSAGES_URL)
         if url == MESSAGES_URL:
             self.metadata.append("list")
@@ -91,16 +100,13 @@ class Mailbox:
         assert "historyId" in request.url.params["fields"]
         if request.url.params["format"] == "metadata":
             self.metadata.append(key)
-            result = metadata(key, received=NOW - timedelta(minutes=10 - IDS.index(key)))
-            if key == "m1":
-                result["threadId"] = "thread_m0"
-        else:
-            assert request.url.params["format"] == "full"
-            self.full.append(key)
-            result = message(part("text/plain", attachment_id="plain", size=size), key)
+            return httpx.Response(200, json=self._metadata(key))
+        assert request.url.params["format"] == "full"
+        self.full.append(key)
+        result = message(part("text/plain", attachment_id="plain", size=size), key)
         if revision := self.revisions[key]:
             result["historyId"] = revision
-        if key in self.changed_on_read and request.url.params["format"] == "full":
+        if key in self.changed_on_read:
             result["historyId"] = self.changed_on_read[key]
         if key in self.read:
             result["labelIds"] = ["IMPORTANT", "INBOX"]
@@ -179,20 +185,13 @@ async def repeat(path: Path, early: bool) -> list[tuple[object, ...]]:
             )
             model = FakeAIProvider([answer, answer])
             gate = Consent()
-            service = BriefService(
-                session=session,
-                application=ApplicationService(
-                    gmail,
-                    MessageRepository(session),
-                    SyncRunRepository(session),
-                    AccountRepository(session),
-                ),
-                bodies=BodyService(gmail),
-                analysis=AnalysisService(session, model),
-                digests=DigestService(session),
+            service = compose_brief(
+                session,
+                gmail,
+                model,
+                Settings(ai_early_reuse=early, ai_batch_size=5, ai_body_character_limit=4000),
                 consent_gate=gate,
                 clock=lambda: NOW,
-                early_reuse=early,
             )
 
             async def generate(case: str, misses: tuple[str, ...], sent: int) -> BriefRunResult:
@@ -203,7 +202,8 @@ async def repeat(path: Path, early: bool) -> list[tuple[object, ...]]:
                     "parity early=%s case=%s stats=%s", early, case, run.stats.model_dump_json()
                 )
                 expected = sorted(misses if early else IDS)
-                assert sorted(box.metadata) == sorted(["list", *IDS])
+                tracked = [] if case == "cold" else ["thread_m0"]
+                assert sorted(box.metadata) == sorted(["list", *IDS, *tracked])
                 assert sorted(box.full) == sorted(box.parts) == expected
                 assert run.stats.metadata_reads == len(box.metadata)
                 assert run.stats.full_reads == run.stats.part_reads == len(expected)
