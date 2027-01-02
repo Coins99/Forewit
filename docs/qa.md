@@ -1,5 +1,17 @@
 # QA sweep: rules and ledger
 
+## Evidence and demo follow-up
+
+Tests for the post-TWO milestone cover upgrades from 0048 and 0049 to 0050, restore and
+receipt invalidation, explicit direct-reply review, scope and coverage changes,
+read-only task detail, equal-time replies, changes to applied evidence, and
+the zone-aware tomorrow command with unreadable sender settings. A statement
+counter compares batched reads of two and twenty tasks. The storage
+inventory test checks both the new table and the complete allowlist of its
+columns. The recorded [demo trials](demo-results.md) and [offline evaluation](evaluation.md)
+use independent environments and synthetic data. The ordinary service coverage
+threshold and the desktop dependency lock are unchanged.
+
 A budgeted check of the whole project, fixing as we go. An agent starting a QA or fix
 session reads this file first and updates it last. It records what was checked and what
 was found. Acceptance stays the owner's: nothing here marks a feature accepted.

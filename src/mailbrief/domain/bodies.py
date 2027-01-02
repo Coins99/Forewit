@@ -31,6 +31,8 @@ class MessageBody(DomainModel):
     label_fingerprint: str | None = Field(default=None, repr=False)
     text: str = Field(default="", max_length=MAX_EXTRACTED_CHARS, repr=False)
     source: BodySource
+    # A display extractor may select plain text from competing MIME alternatives.
+    single_plain_part: bool = Field(default=False, exclude=True)
     attachments_skipped: int = Field(default=0, ge=0)
     unreadable_parts: int = Field(default=0, ge=0)
     extraction_truncated: bool = False

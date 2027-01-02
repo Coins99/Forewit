@@ -1,0 +1,1644 @@
+{
+  "alias_slice": {
+    "expansions": 14,
+    "methods": {
+      "aliases": {
+        "answerable": 9,
+        "empty_with_hits": 5,
+        "hit_at_5": 9
+      },
+      "overlap": {
+        "answerable": 9,
+        "empty_with_hits": 1,
+        "hit_at_5": 8
+      }
+    },
+    "questions": 14,
+    "single_source": {
+      "answerable_refusals": 0,
+      "correct_links": 9,
+      "empty_refusals": [
+        5,
+        5
+      ],
+      "selected": {
+        "q01": "a01",
+        "q02": "a05",
+        "q03": "a06",
+        "q04": "a08",
+        "q05": "a07",
+        "q06": "a02",
+        "q07": "a03",
+        "q08": "a04",
+        "q09": "a12"
+      },
+      "wrong": []
+    }
+  },
+  "dataset": "synthetic only",
+  "implementation": {
+    "base_commit": "aaab927f854a78674562c5a61f3c847e90dcbe44",
+    "source_sha256": "22b9dd56e8f3da62b3d36486dfbf96c868e5c1a625b4250f2d0aa7fb025b0ff8"
+  },
+  "platform": "Windows",
+  "processor": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "protocol": 2,
+  "python": "3.13.15",
+  "retrieval": [
+    {
+      "alias_expansions": 0,
+      "alias_status": "unexercised",
+      "cpu_ms": 17437.5,
+      "elapsed_ms": 17989.652,
+      "methods": {
+        "exact": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              4,
+              15
+            ],
+            "en": [
+              23,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              1,
+              3
+            ],
+            "fragments": [
+              12,
+              15
+            ],
+            "identifiers": [
+              11,
+              15
+            ],
+            "it": [
+              0,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              0,
+              1
+            ],
+            "multilingual": [
+              11,
+              15
+            ],
+            "multiple": [
+              0,
+              4
+            ],
+            "no_distractors": [
+              30,
+              70
+            ],
+            "paraphrases": [
+              0,
+              25
+            ],
+            "partial_overlap": [
+              0,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              34,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 34,
+          "empty_with_hits": [
+            0,
+            15
+          ],
+          "hit_at_5": 34,
+          "losses_vs_sql": [
+            "s009",
+            "s017",
+            "s031",
+            "s032",
+            "s033",
+            "s034",
+            "s035",
+            "s036",
+            "s037",
+            "s038",
+            "s039",
+            "s040",
+            "s041",
+            "s042",
+            "s043",
+            "s044",
+            "s045",
+            "s046",
+            "s051",
+            "s055",
+            "s056",
+            "s063",
+            "s065",
+            "s067",
+            "s068",
+            "s076",
+            "s077",
+            "s079",
+            "s085"
+          ],
+          "multiple_at_20": {
+            "complete": 0,
+            "queries": 4,
+            "returned": 0,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            -44.71,
+            -23.53
+          ],
+          "protected_losses": [
+            "s009",
+            "s017"
+          ],
+          "recall_at_20": [
+            34,
+            89
+          ],
+          "wins_vs_sql": []
+        },
+        "exact_then_bm25": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              10,
+              15
+            ],
+            "en": [
+              45,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              12,
+              15
+            ],
+            "identifiers": [
+              12,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              50,
+              70
+            ],
+            "paraphrases": [
+              6,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              57,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 59,
+          "empty_with_hits": [
+            13,
+            15
+          ],
+          "hit_at_5": 60,
+          "losses_vs_sql": [
+            "s017",
+            "s056",
+            "s067",
+            "s068"
+          ],
+          "multiple_at_20": {
+            "complete": 2,
+            "queries": 4,
+            "returned": 5,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            -9.41,
+            1.18
+          ],
+          "protected_losses": [
+            "s017"
+          ],
+          "recall_at_20": [
+            62,
+            89
+          ],
+          "wins_vs_sql": [
+            "s052"
+          ]
+        },
+        "lsa": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              11,
+              15
+            ],
+            "en": [
+              53,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              13,
+              15
+            ],
+            "identifiers": [
+              13,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              57,
+              70
+            ],
+            "paraphrases": [
+              12,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              65,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 73,
+          "empty_with_hits": [
+            15,
+            15
+          ],
+          "hit_at_5": 68,
+          "losses_vs_sql": [],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            1.18,
+            11.76
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            76,
+            89
+          ],
+          "wins_vs_sql": [
+            "s005",
+            "s048",
+            "s052",
+            "s054",
+            "s061"
+          ]
+        },
+        "lsa_fusion": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              11,
+              15
+            ],
+            "en": [
+              53,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              13,
+              15
+            ],
+            "identifiers": [
+              13,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              57,
+              70
+            ],
+            "paraphrases": [
+              12,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              65,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 74,
+          "empty_with_hits": [
+            15,
+            15
+          ],
+          "hit_at_5": 68,
+          "losses_vs_sql": [],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            1.18,
+            11.76
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            77,
+            89
+          ],
+          "wins_vs_sql": [
+            "s005",
+            "s048",
+            "s052",
+            "s060",
+            "s061"
+          ]
+        },
+        "overlap": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              11,
+              15
+            ],
+            "en": [
+              48,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              13,
+              15
+            ],
+            "identifiers": [
+              12,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              52,
+              70
+            ],
+            "paraphrases": [
+              8,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              60,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 66,
+          "empty_with_hits": [
+            14,
+            15
+          ],
+          "hit_at_5": 63,
+          "losses_vs_sql": [],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            0.0,
+            0.0
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            69,
+            89
+          ],
+          "wins_vs_sql": []
+        }
+      },
+      "preview_chars": 80,
+      "process_peak_mib": 179.0,
+      "questions": 100,
+      "runtime": {
+        "e5": "no local export supplied",
+        "lsa": {
+          "combined_p95_ms": 104.359,
+          "cpu_ms": 1000.0,
+          "elapsed_ms": 1062.134,
+          "encoder_setup_ms": 296.559,
+          "index_ms": 50.007,
+          "process_peak_mib": 179.0,
+          "vectors_bytes": 13312
+        },
+        "minilm": "no local export supplied",
+        "sql_p95_ms": 97.109
+      },
+      "single_source": {
+        "answerable_refusals": 51,
+        "correct_links": 34,
+        "empty_refusals": [
+          15,
+          15
+        ],
+        "selected": {
+          "s001": "r073",
+          "s002": "r009",
+          "s004": "r095",
+          "s006": "r074",
+          "s007": "r010",
+          "s008": "r053",
+          "s010": "r032",
+          "s011": "r075",
+          "s012": "r011",
+          "s013": "r054",
+          "s015": "r033",
+          "s016": "r076",
+          "s018": "r055",
+          "s019": "r098",
+          "s020": "r034",
+          "s022": "r013",
+          "s023": "r056",
+          "s024": "r099",
+          "s026": "r078",
+          "s027": "r014",
+          "s028": "r057",
+          "s029": "r100",
+          "s030": "r036",
+          "s071": "r087",
+          "s072": "r023",
+          "s073": "r066",
+          "s074": "r002",
+          "s075": "r045",
+          "s078": "r067",
+          "s080": "r046",
+          "s081": "r089",
+          "s082": "r025",
+          "s083": "r068",
+          "s084": "r004"
+        },
+        "wrong": []
+      }
+    },
+    {
+      "alias_expansions": 0,
+      "alias_status": "unexercised",
+      "cpu_ms": 15968.75,
+      "elapsed_ms": 16433.332,
+      "methods": {
+        "exact": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              6,
+              15
+            ],
+            "en": [
+              30,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              1,
+              3
+            ],
+            "fragments": [
+              15,
+              15
+            ],
+            "identifiers": [
+              15,
+              15
+            ],
+            "it": [
+              0,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              0,
+              1
+            ],
+            "multilingual": [
+              11,
+              15
+            ],
+            "multiple": [
+              0,
+              4
+            ],
+            "no_distractors": [
+              35,
+              70
+            ],
+            "paraphrases": [
+              0,
+              25
+            ],
+            "partial_overlap": [
+              0,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              41,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 41,
+          "empty_with_hits": [
+            0,
+            15
+          ],
+          "hit_at_5": 41,
+          "losses_vs_sql": [
+            "s031",
+            "s032",
+            "s033",
+            "s034",
+            "s035",
+            "s036",
+            "s037",
+            "s038",
+            "s039",
+            "s040",
+            "s041",
+            "s042",
+            "s043",
+            "s044",
+            "s045",
+            "s046",
+            "s051",
+            "s055",
+            "s056",
+            "s063",
+            "s065",
+            "s067",
+            "s068",
+            "s076",
+            "s077",
+            "s079",
+            "s085"
+          ],
+          "multiple_at_20": {
+            "complete": 0,
+            "queries": 4,
+            "returned": 0,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            -42.35,
+            -22.35
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            41,
+            89
+          ],
+          "wins_vs_sql": []
+        },
+        "exact_then_bm25": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              12,
+              15
+            ],
+            "en": [
+              51,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              15,
+              15
+            ],
+            "identifiers": [
+              15,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              54,
+              70
+            ],
+            "paraphrases": [
+              6,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              63,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 65,
+          "empty_with_hits": [
+            13,
+            15
+          ],
+          "hit_at_5": 66,
+          "losses_vs_sql": [
+            "s056",
+            "s067",
+            "s068"
+          ],
+          "multiple_at_20": {
+            "complete": 2,
+            "queries": 4,
+            "returned": 5,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            -7.06,
+            2.35
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            68,
+            89
+          ],
+          "wins_vs_sql": [
+            "s052"
+          ]
+        },
+        "lsa": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              12,
+              15
+            ],
+            "en": [
+              56,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              15,
+              15
+            ],
+            "identifiers": [
+              15,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              59,
+              70
+            ],
+            "paraphrases": [
+              11,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              68,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 76,
+          "empty_with_hits": [
+            15,
+            15
+          ],
+          "hit_at_5": 71,
+          "losses_vs_sql": [
+            "s067"
+          ],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            -2.35,
+            9.41
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            79,
+            89
+          ],
+          "wins_vs_sql": [
+            "s048",
+            "s052",
+            "s061",
+            "s062"
+          ]
+        },
+        "lsa_fusion": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              12,
+              15
+            ],
+            "en": [
+              57,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              15,
+              15
+            ],
+            "identifiers": [
+              15,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              60,
+              70
+            ],
+            "paraphrases": [
+              12,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              69,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 77,
+          "empty_with_hits": [
+            15,
+            15
+          ],
+          "hit_at_5": 72,
+          "losses_vs_sql": [],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            1.18,
+            10.59
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            80,
+            89
+          ],
+          "wins_vs_sql": [
+            "s052",
+            "s060",
+            "s061",
+            "s062"
+          ]
+        },
+        "overlap": {
+          "answerable": 85,
+          "by_slice": {
+            "ar": [
+              1,
+              1
+            ],
+            "de": [
+              1,
+              1
+            ],
+            "distractors": [
+              12,
+              15
+            ],
+            "en": [
+              53,
+              70
+            ],
+            "es": [
+              2,
+              2
+            ],
+            "fr": [
+              3,
+              3
+            ],
+            "fragments": [
+              15,
+              15
+            ],
+            "identifiers": [
+              15,
+              15
+            ],
+            "it": [
+              1,
+              1
+            ],
+            "ja": [
+              1,
+              1
+            ],
+            "ja+en": [
+              1,
+              1
+            ],
+            "ko": [
+              1,
+              1
+            ],
+            "multilingual": [
+              15,
+              15
+            ],
+            "multiple": [
+              3,
+              4
+            ],
+            "no_distractors": [
+              56,
+              70
+            ],
+            "paraphrases": [
+              8,
+              25
+            ],
+            "partial_overlap": [
+              15,
+              15
+            ],
+            "pt": [
+              1,
+              1
+            ],
+            "ru": [
+              1,
+              1
+            ],
+            "single": [
+              65,
+              81
+            ],
+            "zh": [
+              1,
+              1
+            ],
+            "zh+en": [
+              1,
+              1
+            ]
+          },
+          "complete_at_20": 71,
+          "empty_with_hits": [
+            14,
+            15
+          ],
+          "hit_at_5": 68,
+          "losses_vs_sql": [],
+          "multiple_at_20": {
+            "complete": 3,
+            "queries": 4,
+            "returned": 6,
+            "sources": 8
+          },
+          "paired_delta_pp_95_vs_sql": [
+            0.0,
+            0.0
+          ],
+          "protected_losses": [],
+          "recall_at_20": [
+            74,
+            89
+          ],
+          "wins_vs_sql": []
+        }
+      },
+      "preview_chars": 160,
+      "process_peak_mib": 184.8,
+      "questions": 100,
+      "runtime": {
+        "e5": "no local export supplied",
+        "lsa": {
+          "combined_p95_ms": 67.677,
+          "cpu_ms": 1125.0,
+          "elapsed_ms": 1146.823,
+          "encoder_setup_ms": 383.58,
+          "index_ms": 71.007,
+          "process_peak_mib": 184.8,
+          "vectors_bytes": 13312
+        },
+        "minilm": "no local export supplied",
+        "sql_p95_ms": 60.296
+      },
+      "single_source": {
+        "answerable_refusals": 44,
+        "correct_links": 41,
+        "empty_refusals": [
+          15,
+          15
+        ],
+        "selected": {
+          "s001": "r073",
+          "s002": "r009",
+          "s003": "r052",
+          "s004": "r095",
+          "s005": "r031",
+          "s006": "r074",
+          "s007": "r010",
+          "s008": "r053",
+          "s009": "r096",
+          "s010": "r032",
+          "s011": "r075",
+          "s012": "r011",
+          "s013": "r054",
+          "s014": "r097",
+          "s015": "r033",
+          "s016": "r076",
+          "s017": "r012",
+          "s018": "r055",
+          "s019": "r098",
+          "s020": "r034",
+          "s021": "r077",
+          "s022": "r013",
+          "s023": "r056",
+          "s024": "r099",
+          "s025": "r035",
+          "s026": "r078",
+          "s027": "r014",
+          "s028": "r057",
+          "s029": "r100",
+          "s030": "r036",
+          "s071": "r087",
+          "s072": "r023",
+          "s073": "r066",
+          "s074": "r002",
+          "s075": "r045",
+          "s078": "r067",
+          "s080": "r046",
+          "s081": "r089",
+          "s082": "r025",
+          "s083": "r068",
+          "s084": "r004"
+        },
+        "wrong": []
+      }
+    }
+  ],
+  "triage": {
+    "arrivals": 100,
+    "cpu_ms": 671.875,
+    "elapsed_ms": 728.827,
+    "heads": {
+      "action": {
+        "C": 8.0,
+        "brier": 0.1359,
+        "dev_brier": 0.1529,
+        "dev_n": 20,
+        "mean_prediction": 0.2667,
+        "n": 100,
+        "positives": 24,
+        "train_n": 59,
+        "unknown": 0
+      },
+      "deadline": {
+        "C": 8.0,
+        "brier": 0.1749,
+        "dev_brier": 0.0914,
+        "dev_n": 20,
+        "mean_prediction": 0.2904,
+        "n": 100,
+        "positives": 34,
+        "train_n": 59,
+        "unknown": 0
+      },
+      "tracked": {
+        "C": 8.0,
+        "brier": 0.1958,
+        "dev_brier": 0.1701,
+        "dev_n": 20,
+        "mean_prediction": 0.3659,
+        "n": 98,
+        "positives": 36,
+        "train_n": 59,
+        "unknown": 2
+      }
+    },
+    "limit": 3,
+    "mode": "selector stress test only",
+    "process_peak_mib": 152.2,
+    "selection": {
+      "changed_windows": 5,
+      "estimated_messages_avoided": null,
+      "new_critical_misses": [
+        "holdout-12-1",
+        "holdout-27-1",
+        "holdout-44-1"
+      ],
+      "paired_useful_per_window_95": [
+        -0.1,
+        0.2
+      ],
+      "possible_useful_delta": [
+        0,
+        1
+      ],
+      "rules": {
+        "judged": 58,
+        "precision_at_limit": 0.7069,
+        "reviewed": 59,
+        "tracked_hits": 25,
+        "tracked_n": 32,
+        "urgent_hits": 7,
+        "urgent_n": 14,
+        "useful": 41,
+        "useful_per_window": 2.05,
+        "windows": 20
+      },
+      "shadow": {
+        "judged": 58,
+        "precision_at_limit": 0.7241,
+        "reviewed": 58,
+        "tracked_hits": 26,
+        "tracked_n": 32,
+        "urgent_hits": 7,
+        "urgent_n": 14,
+        "useful": 42,
+        "useful_per_window": 2.1,
+        "windows": 20
+      },
+      "uncertain_added": [],
+      "uncertain_removed": [
+        "holdout-34-1"
+      ],
+      "useful_demotions": 3,
+      "useful_promotions": 4
+    },
+    "sensitivity": {
+      "clarification_action": {
+        "changed_windows": 5,
+        "estimated_messages_avoided": null,
+        "new_critical_misses": [
+          "holdout-12-1",
+          "holdout-27-1",
+          "holdout-44-1"
+        ],
+        "paired_useful_per_window_95": [
+          -0.15,
+          0.15
+        ],
+        "possible_useful_delta": [
+          0,
+          0
+        ],
+        "rules": {
+          "judged": 59,
+          "precision_at_limit": 0.7119,
+          "reviewed": 59,
+          "tracked_hits": 25,
+          "tracked_n": 32,
+          "urgent_hits": 7,
+          "urgent_n": 14,
+          "useful": 42,
+          "useful_per_window": 2.1,
+          "windows": 20
+        },
+        "shadow": {
+          "judged": 58,
+          "precision_at_limit": 0.7241,
+          "reviewed": 58,
+          "tracked_hits": 26,
+          "tracked_n": 32,
+          "urgent_hits": 7,
+          "urgent_n": 14,
+          "useful": 42,
+          "useful_per_window": 2.1,
+          "windows": 20
+        },
+        "uncertain_added": [],
+        "uncertain_removed": [],
+        "useful_demotions": 4,
+        "useful_promotions": 4
+      },
+      "second_review": {
+        "changed_windows": 5,
+        "estimated_messages_avoided": null,
+        "new_critical_misses": [
+          "holdout-12-1",
+          "holdout-27-1",
+          "holdout-44-1"
+        ],
+        "paired_useful_per_window_95": [
+          -0.15,
+          0.15
+        ],
+        "possible_useful_delta": [
+          0,
+          0
+        ],
+        "rules": {
+          "judged": 57,
+          "precision_at_limit": 0.7368,
+          "reviewed": 59,
+          "tracked_hits": 26,
+          "tracked_n": 34,
+          "urgent_hits": 7,
+          "urgent_n": 14,
+          "useful": 42,
+          "useful_per_window": 2.1,
+          "windows": 20
+        },
+        "shadow": {
+          "judged": 56,
+          "precision_at_limit": 0.75,
+          "reviewed": 58,
+          "tracked_hits": 26,
+          "tracked_n": 34,
+          "urgent_hits": 7,
+          "urgent_n": 14,
+          "useful": 42,
+          "useful_per_window": 2.1,
+          "windows": 20
+        },
+        "uncertain_added": [],
+        "uncertain_removed": [],
+        "useful_demotions": 4,
+        "useful_promotions": 4
+      }
+    },
+    "threads": {
+      "development": 10,
+      "holdout": 50,
+      "train": 30
+    },
+    "unique_messages": 100
+  }
+}

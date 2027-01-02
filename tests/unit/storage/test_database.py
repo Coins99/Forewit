@@ -53,6 +53,7 @@ def test_metadata_contains_all_initial_tables() -> None:
         "accounts",
         "messages",
         "thread_coverage",
+        "reply_evidence",
         "analyses",
         "digests",
         "digest_items",
@@ -98,6 +99,15 @@ def test_metadata_contains_all_initial_tables() -> None:
         "google_events",
     }
     assert "body" not in Base.metadata.tables["messages"].columns
+    # Explicit verification keeps scoped row references and version checks only.
+    assert set(Base.metadata.tables["reply_evidence"].columns.keys()) == {
+        "action_id",
+        "question_id",
+        "reply_id",
+        "question_version",
+        "reply_version",
+        "basis",
+    }
     # A draft's body is the owner's own writing (ADR 0012); its sources are snapshots only.
     assert "body" not in Base.metadata.tables["draft_sources"].columns
 

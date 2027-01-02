@@ -128,6 +128,8 @@ class NormalizedMessage(DomainModel):
     labels_known: bool = False
     label_fingerprint: str | None = Field(default=None, repr=False)
     internet_message_id: str | None = Field(default=None, max_length=998)
+    # Only the explicit local review requests this. Never exported or cached.
+    direct_parent_id: str | None = Field(default=None, max_length=998, repr=False, exclude=True)
     conversation_id: str | None = Field(default=None, max_length=512)
     subject: str = Field(default="", max_length=998)
     sender: EmailContact

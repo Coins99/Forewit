@@ -83,6 +83,7 @@ from mailbrief.domain.events import (
     FocusTask,
     ScheduledBlock,
 )
+from mailbrief.domain.evidence import TaskEvidence
 from mailbrief.domain.google_calendar import CalendarSyncResult, GoogleCoverage, GoogleEvent
 from mailbrief.domain.messages import RankedMessage
 from mailbrief.domain.preferences import OwnerPreferences, PreferencesEdit
@@ -102,6 +103,7 @@ from mailbrief.services.brief import ConsentGate, ShortlistGate
 from mailbrief.services.calendar_planning import PlanningGate, PreparedPlan
 from mailbrief.services.consent import NO_CONSENT
 from mailbrief.services.events import EventConflictError, EventNotFoundError
+from mailbrief.services.evidence import local_evidence
 from mailbrief.services.google_calendar import sync_window
 from mailbrief.services.local_setup import SetupProgress, SetupState, SetupStatus
 from mailbrief.services.preferences import PreferencesConflictError
@@ -343,6 +345,9 @@ class FakeBackend(FakeDrafts):
         if self.list_fail is not None:
             raise self.list_fail
         return self.actions.get(view, ())
+
+    async def task_evidence(self, public_id: str, account_email: str | None) -> TaskEvidence:
+        return local_evidence(await self.get_action(public_id))
 
     async def get_action(self, public_id: str) -> Action:
         from mailbrief.services.actions import ActionNotFoundError

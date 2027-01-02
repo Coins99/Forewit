@@ -115,9 +115,12 @@ class GmailClient:
             missing_ok=True,
         )
 
-    async def thread(self, identifier: str) -> dict[str, object] | None:
+    async def thread(
+        self, identifier: str, *, review_reply: bool = False
+    ) -> dict[str, object] | None:
         """One thread's message metadata: the same headers, labels, time and snippet as
         metadata(), never bodies or attachments. None when the thread is gone."""
+        headers = (*METADATA_HEADERS, "In-Reply-To") if review_reply else METADATA_HEADERS
         return await self._get(
             THREADS_URL + "/" + message_id(identifier),
             httpx.QueryParams(
@@ -127,7 +130,7 @@ class GmailClient:
                         "fields",
                         "id,messages(id,threadId,historyId,labelIds,internalDate,snippet,payload/headers)",
                     ),
-                    *(("metadataHeaders", name) for name in METADATA_HEADERS),
+                    *(("metadataHeaders", name) for name in headers),
                 ]
             ),
             missing_ok=True,

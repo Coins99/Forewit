@@ -270,6 +270,8 @@ def _prepare_restored_database(database: Path) -> None:
         )
         # Restored jobs and approvals were derived on another generation of the dataset.
         connection.execute("UPDATE analyses SET verification=NULL")
+        connection.execute("DELETE FROM reply_evidence")
+        connection.execute("UPDATE thread_coverage SET checked=0")
         connection.execute("UPDATE messages SET proposal_generation=NULL, latest_analysis_id=NULL")
         connection.execute(
             "UPDATE digests SET generation=NULL, derivation_json=NULL, derivation_state=NULL"

@@ -213,6 +213,7 @@ async def extract_body(
         provider_message_id=identifier,
         text=combined,
         source=source,
+        single_plain_part=_mime(payload) == "text/plain" and not payload.get("parts"),
         attachments_skipped=counts.attachments,
         unreadable_parts=counts.unreadable,
         extraction_truncated=truncated,

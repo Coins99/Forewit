@@ -1,0 +1,91 @@
+split	slice	task	subject	first	second
+train	train	open	Fundraiser	1000 Send me your estimate.	0110 The deadline moved to Friday.
+train	train	waiting	Registration	0000 We're preparing the files.	0010 The registration pack is attached now.
+train	train	none	Lobby	0000 A new poster is up.	1101 Please sign in by noon today.
+train	train	open	Banners	0000 Could we cancel if the permit lapses?	0010 The banner order is cancelled.
+train	train	none	Book club	0000 Another chapter is available.	1000 Would you select a title?
+train	train	waiting	QA log	0100 We expect to deliver by Thursday as agreed.	1010 Attached is the log. Please review it.
+train	train	open	School fees	1100 Please pay by Wednesday as planned.	0111 New deadline is today at five.
+train	train	none	Mountain pass	0000 Highway is open.	0000 There are no changes yet.
+train	train	none	Recycling	1000 Put the boxes by the door.	0000 Thanks for helping out.
+train	train	open	User guide	0010 Drop the guide from the plan.	00?0 Actually, is that the right guide?
+train	train	open	Recording	0100 Deadline still Friday.	1111 Cutoff moved to today. Send the tape now.
+train	train	waiting	Version control	0000 The audit isn't complete.	0010 Audit is finished.
+train	train	none	Plant sale	0000 We have a new variety in stock.	0100 Sale ends on Saturday.
+train	train	open	Gate code	1001 Update the code immediately.	0010 Cancel the code change.
+train	train	none	Condo parking	1?00 Can you check the spot this week?	0000 Your visitor has left.
+train	train	none	Supplier quote	1100 Return your bid by the 18th.	0100 Offers close on the 18th.
+train	train	waiting	Test fixture	0000 The fixture is not ready.	0010 The fixture arrived.
+train	train	open	Room list	0110 The room list is now due Monday.	0100 Please note the Monday deadline stands.
+train	train	none	Night train	0000 The train is leaving.	1001 Call me now.
+train	train	open	Venue survey	0000 No updates to share.	1110 New deadline is next week. Submit your form then.
+train	train	none	Fellowship	?000 Do you think so?	1101 Submit the letter by midnight today.
+train	train	waiting	Booklet	0000 Draft for your information.	0010 I have sent the final booklet.
+train	train	none	Animal shelter	1000 Will you adopt a cat?	0000 News from the shelter.
+train	train	open	Ticket sale	0100 Deadline stays the 12th.	0110 Extend the ticket deadline to April 2.
+train	train	open	Demonstration	0000 Do not cancel.	0010 We are cancelling the demo.
+train	train	none	Home energy	0000 Your heating use fell.	1100 Please share your reading by Tuesday.
+train	train	open	Safety poster	1111 Now due today. Print it before noon.	0010 Poster no longer needed.
+train	train	waiting	Expense claim	0000 Still checking the details.	1010 Claim is settled. Please verify.
+train	train	none	Field notice	1001 Leave the field immediately.	0000 All clear.
+train	train	none	Artwork	0000 Your piece is on display.	1100 Please collect by next Sunday.
+development	dev	open	Room keys	0100 Due date stays Friday.	0110 The last day to return keys has moved to Monday.
+development	dev	waiting	Fabric order	0000 Stock is in transit.	0010 The cloth has been delivered.
+development	dev	none	Coast alert	0000 Weather watch in force.	1001 Head inside at once.
+development	dev	open	Index pages	0000 The new pages look good.	1010 Page indexing cancelled. Please tell Pat.
+development	dev	none	Exam hall	1100 Arrive by 8 on Wednesday.	0000 The building map is online.
+development	dev	none	Matinee	0000 Front row seating is available.	0100 Sales close by 7 on the 20th.
+development	dev	open	Concert roster	1000 Add Lia to your copy.	1111 Roster is now due in an hour. Please file.
+development	dev	waiting	Mural	0000 We have an initial sketch.	0010 Mural installation complete.
+development	dev	none	Rehearsal	0000 The hall is booked.	1000 Please bring water.
+development	dev	open	Courier	0110 Move courier deadline to the 15th.	0010 No need for a courier any more.
+holdout	corrections	open	Stormwater plan	0100 The filing date remains March 1.	0110 Correction, the plan is due March 4.
+holdout	corrections	open	Marina chart	0110 We'll push chart delivery to next Tuesday.	0010 Scratch that. Cancel the chart altogether.
+holdout	corrections	open	Door labels	0000 The labels are for rooms A and B.	1010 Labels for room B are cancelled. Print A only.
+holdout	corrections	open	Thesis form	0110 Extension granted to the 30th.	1111 Extension withdrawn. File by noon today.
+holdout	corrections	waiting	Lighting kit	0000 Checking the warehouse inventory.	0010 My last note was wrong. The kit has arrived.
+holdout	corrections	open	Sound check	0010 Scratch the sound check.	00?0 Did you mean the afternoon slot?
+holdout	corrections	open	Recipe book	1000 Correct the unit on page three.	0010 Ignore my erratum, cancel the revision.
+holdout	corrections	none	Ballet tickets	0100 Reservations close on May 8.	0100 Typo in my invite. Booking closes May 9.
+holdout	corrections	open	Pitch summary	0110 New due date is June 15.	0110 I mixed up the months. Set it for July 15.
+holdout	corrections	open	海报设计	0100 截止日期仍是周五。	0110 更正，海报的截止日期改到周一。
+holdout	ambiguous_negatives	open	Consent forms	0000 Nothing was withdrawn.	0000 Do not cancel these after all.
+holdout	ambiguous_negatives	open	Quarterly digest	0000 If we lose the grant we might drop it.	0000 The decision is still pending.
+holdout	ambiguous_negatives	open	Podium rental	0000 Possible cancellation under discussion.	0000 No cancellation was approved.
+holdout	ambiguous_negatives	waiting	Meter reading	0000 Reading not received.	0000 The attachment was an old sample.
+holdout	ambiguous_negatives	none	Pottery firing	0000 Nobody needs to reply.	0000 The old deadline has no bearing here.
+holdout	ambiguous_negatives	open	Workshop outline	0000 Is this the right file, I wonder.	00?0 Consider that one done.
+holdout	ambiguous_negatives	none	Hiring intake	0000 The ad mentions an urgent vacancy.	0000 Quoting a past request to please send a resume.
+holdout	ambiguous_negatives	open	Board minutes	0000 In case of rain we could delay circulation.	0000 We have not rescheduled anything.
+holdout	ambiguous_negatives	open	Transit notice	0000 No action required from you.	1000 Could you check which notice they meant?
+holdout	ambiguous_negatives	open	图纸审核	0000 不要取消审核。	0000 还没决定是否延期。
+holdout	deadline_boundaries	open	Year-end pledge	0100 Still due in two days.	0111 The cutoff has moved to six this morning.
+holdout	deadline_boundaries	open	Library card	1101 Renew before midnight as arranged.	0111 Grace period granted until 8 am today.
+holdout	deadline_boundaries	none	Swim relay	0100 Team entries close at 9 tomorrow morning.	1101 Please enter your leg by 9 this morning.
+holdout	deadline_boundaries	open	Dance permit	0111 Permit now required within 30 minutes.	1101 Send it before the new cutoff at 00:25.
+holdout	deadline_boundaries	none	Equipment access	0000 A locker is available now.	1101 Pick up the badge before 1 am.
+holdout	deadline_boundaries	open	Archive boxes	1100 Ship the boxes by next Friday as agreed.	0110 We moved that deadline to next Saturday.
+holdout	deadline_boundaries	open	Clinic coverage	0000 Day shifts are covered.	1111 Night roster is now due at sunrise. Submit it.
+holdout	deadline_boundaries	none	Studio key	1101 Return it before the day ends.	0000 We have the key, thank you.
+holdout	deadline_boundaries	waiting	Pager swap	0100 I will drop it off by 00:15 as planned.	0010 It's at your desk now.
+holdout	deadline_boundaries	none	夜班登记	1101 请在零点之前登记。	0100 下一次登记的截止时间是周四。
+holdout	delivery_ownership	waiting	Purchase receipt	0000 Merchant is still looking.	0010 Receipt enclosed with this message.
+holdout	delivery_ownership	waiting	Access list	0000 I asked Mo to check.	1010 Here is the verified list. Please share it.
+holdout	delivery_ownership	open	Map legend	1000 Could you check the scale?	0010 I completed the check for you.
+holdout	delivery_ownership	waiting	Lab results	0000 The lab is working on our samples.	0010 Results are posted in the portal.
+holdout	delivery_ownership	none	Warranty certificate	0000 The replacement certificate is here.	1000 Please file a copy for your records.
+holdout	delivery_ownership	open	Fire exit	1001 Clear the doorway immediately.	0010 Maintenance has cleared it for you.
+holdout	delivery_ownership	waiting	Guest badges	0000 Still printing the badges.	1011 Badges delivered, hand them out now.
+holdout	delivery_ownership	none	Festival guide	0000 Mia mailed the packets.	0000 Everyone has a copy.
+holdout	delivery_ownership	open	Lunch count	1000 Check for dietary requests.	0010 I've taken over the headcount.
+holdout	delivery_ownership	waiting	翻译稿	0000 翻译还在进行。	0010 译文已经发给你了。
+holdout	concurrent_changes	open	Stage and chairs	1000 Please check the venue setup.	0110 Cancel staging. Chair numbers are now due May 6.
+holdout	concurrent_changes	open	Film and audio	0000 Both tracks are on schedule.	1010 Audio mix dropped. Please trim the film.
+holdout	concurrent_changes	open	Route and fares	0110 Route signoff postponed to Monday.	0010 Fare survey cancelled. Route plan approved.
+holdout	concurrent_changes	open	Snacks and signs	0000 There are two jobs on the list.	1111 Skip snacks. Signs are due today, print them.
+holdout	concurrent_changes	waiting	Panel and cable	0000 Both shipments left yesterday.	0010 Panel is here but the cable is missing.
+holdout	concurrent_changes	open	Speech and photos	0100 Speech due in July as planned.	0110 Speech moved to August. Drop the pictures.
+holdout	concurrent_changes	none	Camp and travel	0000 The bus was cancelled.	1101 Book a ride by noon. Camp goes ahead.
+holdout	concurrent_changes	open	Flight and lodging	0000 Tentative changes to both.	1010 Flight booking cancelled. Please check the hotel.
+holdout	concurrent_changes	open	Survey and payment	1000 Verify the survey before publication.	0010 Survey pulled and payment waived.
+holdout	concurrent_changes	open	合同与发票	0000 两项工作都在进行。	0110 取消合同，发票改到周三截止。

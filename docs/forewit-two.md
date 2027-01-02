@@ -14,7 +14,7 @@ uv sync --locked --all-groups
 uv run python -m scripts.forewit_eval.walkthrough
 ```
 
-The walkthrough creates a temporary database, seeds two tasks with earlier thread sources
+The walkthrough creates a temporary database, seeds four tasks with earlier thread sources
 and analyzes one synthetic reply.
 
 > Cancel the slides only. The budget is now due January 11, 2027.
@@ -23,9 +23,10 @@ and analyzes one synthetic reply.
 2. Reopen the session and repeat. Check that the saved analysis is reused without a body
    read or another model call.
 3. Apply the budget deadline. Only the slides decision remains pending.
-4. Dismiss the slides cancellation. Both tasks are still open.
+4. Dismiss the slides cancellation. All four tasks are still open.
 5. Undo the budget update. The original January 5 deadline returns. On reopening, the
    budget update is available again and the slides cancellation remains dismissed.
+   The report and invoice retain their dates and task revisions. Neither has a proposal.
 
 The bundled provider emits scripted candidates. This exercises persistence, validation,
 target selection and owner controls. Model extraction quality needs an independent test.
@@ -54,9 +55,13 @@ uv run python scripts/qa.py full
 ```
 
 The replay drives the 18 stream fixtures in `scripts/forewit_eval/Forewit_Task_Scenarios.json`.
-It checks 17 current targets. The last case requires two-message evidence. The current
-assertion is safe abstention on a short reply, with the original positive label left intact
-for the next milestone. One test verifies the fixture version, operations and checksum.
+It checks 17 brief scenarios and a separate direct-reply review. A short “Yes, agreed.”
+on its own produces no task update. In the last scenario, an explicitly approved
+[local review](adr/0037-direct-replies.md) confirms the slides deadline of January 11
+from both messages. It appears as read-only evidence. The task and its pending
+proposals stay unchanged. For the version 1 fixture, the replay maps the final
+target to a confirmation and independently asserts zero pending changes. One
+test verifies the fixture version, operations and checksum.
 Each checkpoint also simulates an interrupted save and a stale owner edit. Tests use isolated
 databases and synthetic providers. They make no changes to a real inbox or task list.
 
@@ -92,7 +97,9 @@ one-change limit. The two-change case runs separately on the final configuration
 The migration checks start at populated 0040, upgrade to each checkpoint, inspect
 the backup, upgrade the original and restore a separate copy. Both copies retain
 the old records and valid foreign keys. Restore rotates the grant epoch, disables
-automatic sends and clears verification. The current head is 0048.
+automatic sends and clears verification. Restore also clears local direct-reply
+receipts. Migration 0050 retires the receipts saved under the earlier verification
+rules and resets thread checks. Removing either cached message clears its receipt.
 
 The four-message Gmail test uses `compose_brief`, the Gmail adapter and mock HTTP.
 Both paths make five metadata requests cold and six with a tracked thread.

@@ -25,6 +25,9 @@ verification record and adaptations for existing workflows.
   new replies ([Today](docs/today.md)).
 - Review separate changes to your tasks from the same reply. Each proposal shows its
   own evidence. Apply or dismiss one without deciding the others.
+- Open **Tasks → What changed?** on a mail-linked task to compare the saved deadline
+  with a proposed change and inspect its sources. [Direct-reply verification](docs/adr/0037-direct-replies.md)
+  is optional and uses no AI.
 - Keep track of actions, plans, target dates and follow-up replies.
 - Keep your own calendar events beside your open actions' deadlines and target dates,
   and see your Google Calendar there too, read-only ([Calendar](docs/calendar.md)).
@@ -43,6 +46,29 @@ Outlook support is retained in the codebase for later work.
 implemented, but live-account and packaged-app acceptance checks remain open.
 See [project status](docs/project-status.md) for the milestone record and
 [platform acceptance](docs/m5-acceptance.md) for outstanding checks.
+
+## Try a four-task replay
+
+With Python 3.13 and uv, run these commands in the repository root.
+
+```shell
+uv sync --locked --all-groups
+uv run --locked python -m scripts.forewit_eval.walkthrough
+```
+
+The [walkthrough](docs/forewit-two.md) uses an isolated database and scripted mail.
+One reply changes the budget deadline and cancels the slides. Check both quotes,
+apply the budget update, dismiss the cancellation and undo the deadline change.
+The report and invoice stay open on their original dates. A warm run reuses the
+analysis without reading another body.
+
+- [Saved tasks and evidence](docs/task-evidence.md) covers tomorrow's deadlines,
+  direct replies, uncertainty and the read-only card.
+- [Offline evaluation](docs/evaluation.md) compares saved-mail search methods and a
+  shadow classifier. Desktop ranking and dependencies remain unchanged.
+- [Synthetic demo](demo/README.md) runs three read-only MCP tools and a separate
+  approval page with a tracker, retries and replay through n8n. [Recorded results](docs/demo-results.md)
+  include a stale approval and an acknowledgement lost after a successful delivery.
 
 ## Engineering overview
 

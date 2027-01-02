@@ -1,0 +1,27 @@
+version = 2
+source = "synthetic"
+requires_independent_review_for_promotion = true
+search = "two-frozen-v1"
+search_status = "published regression only"
+aliases = "Separate synthetic diagnostic, 12 messages, 14 questions, independent AI labels"
+single_source_rule = "Select the unique exact hit across original and rewritten terms. Otherwise abstain. No vector or partial match qualifies."
+dense_control = "char_wb 3:5, TF-IDF, TruncatedSVD(32), random_state=217"
+projection_version = 1
+optional_local_encoders = ["sentence-transformers/all-MiniLM-L6-v2", "intfloat/multilingual-e5-small"]
+network = false
+retrieval_gate = "better paraphrase Hit@5 than SQL and aliases, no protected losses, independent review"
+warm_p95_ms = 250
+peak_mib = 512
+index_seconds = 30
+triage = "streams-v1"
+triage_status = "selector stress test on unique arrivals, no operational savings estimate"
+sensitivity = ["author labels", "holdout-34-1 as 1000", "review.tsv with original urgency"]
+seed = 217
+windows_per_thread = 2
+batch_size = 5
+limit = 3
+split_threads = [30, 10, 50]
+heads = ["action", "deadline", "tracked"]
+regularization_c = [0.5, 2.0, 8.0]
+model_selection = "minimum development Brier loss per head"
+triage_gate = "no additional critical demotions and better yield or lower spend at matched recall"

@@ -60,6 +60,7 @@ from mailbrief.domain.drafts import (
     placeholders,
     still_to_fill,
 )
+from mailbrief.domain.evidence import due_tomorrow
 from mailbrief.domain.messages import ProviderKind, RankReason
 from mailbrief.domain.preferences import AnalysisMode, OwnerPreferences, sender_excluded
 from mailbrief.errors import ConfigurationError
@@ -91,6 +92,7 @@ from mailbrief.services.actions import (
     SuggestionNotFoundError,
 )
 from mailbrief.services.application import ApplicationService
+from mailbrief.services.assent import forget_review, verify_reply
 from mailbrief.services.bodies import BodyService
 from mailbrief.services.breakdown import (
     BreakdownNotFoundError,
@@ -130,6 +132,7 @@ from mailbrief.services.drafting import (
 )
 from mailbrief.services.drafting import disclosure_lines as drafting_disclosure_lines
 from mailbrief.services.drafts import DraftNotFoundError, DraftService
+from mailbrief.services.evidence import open_deadlines
 from mailbrief.services.history import (
     BriefDateError,
     BriefHistory,
@@ -180,6 +183,7 @@ from mailbrief.text.prepare import clean_generated_text
 _AI_COMMANDS = frozenset({"brief", "ai-key", "ai-consent"})
 # Commands whose setup errors are shown as they are: static, actionable messages.
 _OWN_MESSAGE_COMMANDS = _AI_COMMANDS | {
+    "verify-reply",
     "actions",
     "drafts",
     "preferences",
@@ -818,6 +822,32 @@ class CliDraftingGate:
         return (await _ask("Send? [y/N] ")).lower() in {"y", "yes"}
 
 
+async def review_reply(public_id: str, *, database_path: Path | None, review: bool) -> int:
+    """A separate, explicit local review. Print no message excerpts or identities."""
+    settings = _load_settings() if review else None
+    if settings is not None and not settings.reply_evidence:
+        print("To enable local reply review, set MAILBRIEF_REPLY_EVIDENCE=true.")
+        return 3
+    path = database_path or AppPaths.from_qt().database_path
+    async with _existing_database(path) as database:
+        if database is None:
+            print("No saved mail. Sync this task's conversation first.")
+            return 3
+        async with database.session() as session:
+            if settings is None:
+                await forget_review(session, public_id)
+                print("Local verification cleared.")
+                return 0
+            async with gmail_provider(settings, silent_only=True) as provider:
+                await provider.connect()
+                result = await verify_reply(session, provider, task_id=public_id, approved=review)
+    if result is None:
+        print("No verified agreement. Check the conversation and sync before reviewing again.")
+        return 3
+    print("Verified both sources. See the task's evidence. The task is unchanged.")
+    return 0
+
+
 async def breakdown_dry_run(
     public_id: str, *, database_path: Path | None, parts: frozenset[BreakdownPart]
 ) -> int:
@@ -1383,6 +1413,40 @@ def _thread_text(thread: ThreadActivity | None, zone: ZoneInfo) -> str:
     return text
 
 
+async def _tomorrow(session: AsyncSession, zone: ZoneInfo | None, email: str | None) -> int:
+    """Owner records are local. Scope proposed dates to a single saved mailbox."""
+    try:
+        preferences = await PreferencesService(session).get()
+    except PreferencesUnavailableError:
+        await session.rollback()
+        preferences = None
+        if zone is None:
+            print("Saved preferences could not be read; showing the system time zone.")
+    zone = zone or (owner_zone(preferences) if preferences else resolve_timezone(None))
+    accounts = [
+        account
+        for account in await AccountRepository(session).list_all()
+        if account.provider == ProviderKind.GMAIL.value
+        and (email is None or account.email_address.casefold() == email.casefold())
+    ]
+    selected = accounts[0] if len(accounts) == 1 else None
+    records = await open_deadlines(session, selected, preferences)
+    result = due_tomorrow(records, now=datetime.now(UTC), zone=zone)
+    print(f"Due {result.day.isoformat()} · {zone.key} · Saved tasks ({len(result.accepted)})")
+    for entry in result.accepted:
+        print(f"  {_terminal_safe(entry.title)} · {entry.accepted.display(zone)}")
+    if preferences is None:
+        print("Proposals unavailable. Check your saved sender exclusions.")
+    elif selected is None:
+        print("Proposals unavailable. Select one saved Gmail address with --account.")
+    else:
+        print(f"Proposed for that day · Not applied ({len(result.tentative)})")
+        for entry in result.tentative:
+            note = "" if entry.can_summarize else " · Check sources"
+            print(f"  {_terminal_safe(entry.title)} · Saved {entry.accepted.display(zone)}{note}")
+    return 0
+
+
 async def actions(
     action: str,
     *,
@@ -1393,6 +1457,7 @@ async def actions(
     public_id: str | None = None,
     into: str | None = None,
     proposal_id: int | None = None,
+    account_email: str | None = None,
 ) -> int:
     """List actions, accept or dismiss a stored suggestion, mark an action's threads seen,
     or list, apply or dismiss follow-up proposals; needs no Gmail or AI access.
@@ -1410,6 +1475,8 @@ async def actions(
             except PreferencesUnavailableError:
                 await session.rollback()
                 print("Saved preferences could not be read; showing the system time zone.")
+        if action == "tomorrow":
+            return await _tomorrow(session, zone, account_email)
         if action in _PROPOSAL_ACTIONS:
             return await _proposals_command(
                 session, action, proposal_id, zone or resolve_timezone(None)
@@ -1897,6 +1964,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
         help="open (yours), waiting (on others) or completed; default open.",
     )
     list_parser.add_argument("--timezone", help=_TIMEZONE_HELP)
+    tomorrow_parser = action_commands.add_parser(
+        "tomorrow", help="List tomorrow's saved deadlines and pending moves separately."
+    )
+    tomorrow_parser.add_argument("--timezone", help=_TIMEZONE_HELP)
+    tomorrow_parser.add_argument("--account", help="Saved Gmail address for proposed dates.")
     accept_parser = action_commands.add_parser(
         "accept", help="Accept a pending suggestion shown by brief --show."
     )
@@ -1936,6 +2008,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         shown.add_argument("--timezone", help=_TIMEZONE_HELP)
     for subcommand in (
         list_parser,
+        tomorrow_parser,
         accept_parser,
         dismiss_parser,
         seen_parser,
@@ -2027,6 +2100,21 @@ def main(arguments: Sequence[str] | None = None) -> int:
         subcommand.add_argument(
             "--database", type=Path, help="Optional SQLite path; defaults to app data."
         )
+    reply_parser = commands.add_parser(
+        "verify-reply", help="Review the latest direct deadline agreement for one saved task."
+    )
+    reply_parser.add_argument("public_id", metavar="TASK_ID")
+    reply_parser.add_argument("--database", type=Path)
+    review_options = reply_parser.add_mutually_exclusive_group(required=True)
+    review_options.add_argument(
+        "--review",
+        action="store_true",
+        help="Read the linked Gmail thread metadata and up to two bodies locally. "
+        "Save references and verification fingerprints. No AI use or task changes.",
+    )
+    review_options.add_argument(
+        "--forget", action="store_true", help="Forget the local verification without Gmail."
+    )
     breakdown_parser = commands.add_parser(
         "breakdown",
         help="Show what an AI breakdown of one task would send, as sizes only (--dry-run).",
@@ -2132,6 +2220,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                     public_id=getattr(args, "public_id", None),
                     into=getattr(args, "into", None),
                     proposal_id=getattr(args, "proposal_id", None),
+                    account_email=getattr(args, "account", None),
                 )
             )
         if args.command == "drafts" and args.action == "generate":
@@ -2168,6 +2257,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
                     assume_yes=args.yes,
                     local_action=args.local_action,
                 )
+            )
+        if args.command == "verify-reply":
+            return asyncio.run(
+                review_reply(args.public_id, database_path=args.database, review=args.review)
             )
         if args.command == "breakdown":
             return asyncio.run(

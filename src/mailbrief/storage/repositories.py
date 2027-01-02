@@ -58,7 +58,7 @@ from mailbrief.storage.tables import (
     SyncRunTable,
     deadline_columns,
 )
-from mailbrief.storage.thread_state import content_key, discard, observe
+from mailbrief.storage.thread_state import content_key, discard, invalidate_reviews, observe
 from mailbrief.text.prepare import clean_generated_text, truncate_at_boundary
 
 _NO_SUMMARY = "No summary available"
@@ -268,6 +268,8 @@ class MessageRepository:
             saved_rows.extend(result.all())
 
         await observe(self._session, account_id, saved_rows, previous)
+        if previous:
+            await invalidate_reviews(self._session, saved_rows, deduped)
         return saved_rows
 
     async def confirm_discard(self, account_id: int, provider_message_ids: Iterable[str]) -> int:

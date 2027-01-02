@@ -1,0 +1,83 @@
+name: Synthetic delivery demo
+
+on:
+  pull_request:
+    paths:
+      - "demo/**"
+      - "scripts/forewit_eval/**"
+      - "scripts/local_ai/*.json"
+      - "tests/factories.py"
+      - "tests/__init__.py"
+      - "pyproject.toml"
+      - ".python-version"
+      - "src/mailbrief/**"
+      - ".github/workflows/synthetic-demo.yml"
+  push:
+    branches: [main]
+    paths:
+      - "demo/**"
+      - "scripts/forewit_eval/**"
+      - "scripts/local_ai/*.json"
+      - "tests/factories.py"
+      - "tests/__init__.py"
+      - "pyproject.toml"
+      - ".python-version"
+      - "src/mailbrief/**"
+      - ".github/workflows/synthetic-demo.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Synthetic search and triage controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.7"
+          cache-dependency-glob: scripts/forewit_eval/lab/uv.lock
+      - name: Install isolated Python dependencies
+        run: uv sync --project scripts/forewit_eval/lab --locked
+      - name: Replay offline comparisons and check source links, refusals and critical misses
+        run: uv run --project scripts/forewit_eval/lab --locked --offline python -m unittest -v scripts.forewit_eval.lab.test_lab
+
+  disposable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: demo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.7"
+          cache-dependency-glob: demo/uv.lock
+      - name: Install isolated development dependencies
+        run: uv sync --locked --all-groups
+      - name: Verify tool contracts, decisions, restore and uncertain delivery
+        run: |
+          uv run --locked ruff format --check .
+          uv run --locked ruff check .
+          uv run --locked python -m mypy forewit_demo tests check_image.py
+          uv run --locked python -m pytest -q
+          PYTHONPATH=../src:.. uv run --locked python -m forewit_demo.measure
+      - name: Build clean image and start synthetic stack
+        run: |
+          docker compose build --no-cache seed
+          docker compose up --wait --wait-timeout 240 -d
+      - name: Check health, stale approval and webhook replay
+        run: |
+          curl --fail --silent http://127.0.0.1:8817/health
+          uv run --locked python check_image.py
+          docker compose run --rm --no-deps -T --entrypoint /opt/forewit/demo/.venv/bin/python tools -m forewit_demo.measure
+          printf 'y\r\n' | docker compose run --rm --no-deps -T --entrypoint /opt/forewit/demo/.venv/bin/python tools -m forewit_demo.measure --preview | grep -F 'The reply proposes 2027-01-11.'
+          printf 'n\n' | docker compose run --rm --no-deps -T --entrypoint /opt/forewit/demo/.venv/bin/python tools -m forewit_demo.measure --preview | grep -F 'Saved deadline 2027-01-05'
+          docker compose run --rm --no-deps smoke
+      - name: Stop worker and remove disposable stack
+        if: always()
+        run: docker compose down --volumes

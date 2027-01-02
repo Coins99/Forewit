@@ -6,6 +6,13 @@ later use after Microsoft Entra access is resolved.
 
 ## Current state
 
+- The [evidence reader](task-evidence.md) and [local direct-reply verification](adr/0037-direct-replies.md)
+  extend the two-change brief. The desktop database now uses migration 0050.
+  Direct-reply review defaults off. The [offline experiments](evaluation.md)
+  and [synthetic integration demo](../demo/README.md) are separate development
+  tools. Neither starts with the desktop. The [recorded results](demo-results.md)
+  cover synthetic data. Live-mail, owner and native macOS acceptance remain open.
+
 - P4's remaining dashboard/UI implementation is present on `feat/p4-insights`:
   one revisioned saved layout with atomic retry receipts (migration 0038), offline
   Insights navigation, numeric log management, widget preview/editing, keyboard
