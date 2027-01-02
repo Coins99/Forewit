@@ -108,6 +108,7 @@ from mailbrief.domain.events import (
     EventEdit,
     ScheduledBlock,
 )
+from mailbrief.domain.evidence import TaskEvidence
 from mailbrief.domain.google_calendar import CalendarSyncResult, GoogleEvent, is_calendar_link
 from mailbrief.domain.messages import RankedMessage
 from mailbrief.domain.preferences import AnalysisMode, OwnerPreferences, PreferencesEdit
@@ -224,6 +225,7 @@ from mailbrief.ui.actions_view import (
     COMPLETE,
     DELETE,
     EDIT,
+    EVIDENCE,
     PROPOSALS,
     REOPEN,
     SCHEDULE,
@@ -288,6 +290,7 @@ from mailbrief.ui.drafts_view import NEW as NEW_DRAFT
 from mailbrief.ui.drafts_view import OPEN as OPEN_DRAFT
 from mailbrief.ui.drafts_view import DraftsPanel
 from mailbrief.ui.event_editor import EventEditor, suggested_start
+from mailbrief.ui.evidence_view import EvidenceDialog
 from mailbrief.ui.focus_view import FocusDialog, FocusPanel, schedule_block
 from mailbrief.ui.glass.accessibility import GlassAccessibility
 from mailbrief.ui.glass.preferences import Motion, Transparency
@@ -406,6 +409,8 @@ class DesktopBackend(Protocol):
     async def list_actions(self, view: ActionFilter) -> tuple[Action, ...]: ...
 
     async def get_action(self, public_id: str) -> Action: ...
+
+    async def task_evidence(self, public_id: str, account_email: str | None) -> TaskEvidence: ...
     async def capture(self, request: CaptureRequest) -> Action | Draft: ...
     async def day_plans(self, first: date, last: date) -> tuple[DayPlan, ...]: ...
     async def focus_candidates(self, day: date, text: str = "") -> tuple[Action, ...]: ...
@@ -1086,6 +1091,7 @@ class MainWindow(QMainWindow):
         self.cached_dialog = CachedMailDialog(self)
         self.cached_dialog.setProperty("presentation", "center")
         self.proposals_dialog = ProposalsDialog(self)
+        self.evidence_dialog = EvidenceDialog(self)
         self.proposals_dialog.apply_requested.connect(self._request_apply_from_dialog)
         self.proposals_dialog.dismiss_requested.connect(
             lambda proposal_id: self._start_from_link(lambda: self._dismiss_proposal(proposal_id))
@@ -1649,6 +1655,7 @@ class MainWindow(QMainWindow):
         """The connected Gmail account, or None; Connect shows only without one and
         Disconnect only with one, and the Briefs page follows it."""
         if self._account_email != email:
+            self.evidence_dialog.clear()
             self._navigation_generation += 1
             if self._search_read:
                 self._search_read += 1
@@ -2127,6 +2134,7 @@ class MainWindow(QMainWindow):
             await self._show_digest(digest)
 
     async def _refresh_actions(self) -> None:
+        self.evidence_dialog.clear()
         self.insights_page.refresh()
         now = self.now()
         today = now.astimezone(self.zone).date()
@@ -2542,6 +2550,26 @@ class MainWindow(QMainWindow):
         self.status.setText("Undone.")
         await self._refresh_views()
 
+    async def _read_evidence(self, action: Action) -> None:
+        email = self._account_email
+        generation = self._navigation_generation
+        evidence = await self._unless_stale(self.backend.task_evidence(action.public_id, email))
+        if (
+            evidence is _GONE
+            or self._closing
+            or self._cancel.is_set()
+            or email != self._account_email
+            or generation != self._navigation_generation
+            or action != self.actions_panel.selected()
+        ):
+            return
+        if evidence.revision != action.revision or evidence.task_id != action.public_id:
+            self.status.setText("This task changed. Review its saved details again.")
+            await self._refresh_actions()
+            return
+        self.evidence_dialog.present(evidence, self.zone)
+        self.dialog_guard.show_dialog(self.evidence_dialog)
+
     def _request_action(self, kind: str, action: Action) -> None:
         if kind == EDIT:
             if self.action_editor.embedded and self.action_editor.has_unsaved_input():
@@ -2565,6 +2593,8 @@ class MainWindow(QMainWindow):
         elif kind == PROPOSALS:
             self.proposals_dialog.show_proposals(action, self.zone, self._local_today())
             self.dialog_guard.show_dialog(self.proposals_dialog)
+        elif kind == EVIDENCE:
+            self.start(lambda: self._read_evidence(action), cancellable=True)
         elif kind == BREAKDOWN:
             self._request_breakdown(action)
         elif kind == SCHEDULE:
@@ -6196,6 +6226,7 @@ class MainWindow(QMainWindow):
                 self.auto_send_dialog,
                 self.cached_dialog,
                 self.proposals_dialog,
+                self.evidence_dialog,
                 self.action_editor,
                 self.projects_dialog,
                 self.draft_editor,
@@ -6654,6 +6685,7 @@ class MainWindow(QMainWindow):
         self.settings_dialog.reject()
         self.cached_dialog.reject()
         self.proposals_dialog.reject()
+        self.evidence_dialog.clear()
         if self.data_dialog is not None:
             self.data_dialog.reject()
         self.projects_dialog.force_close()

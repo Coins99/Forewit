@@ -29,6 +29,7 @@ from mailbrief.domain.briefs import BriefStatus
 from mailbrief.domain.messages import AccountIdentity, EmailContact, NormalizedMessage, ProviderKind
 from mailbrief.ports.dispatch import before_attempt
 from mailbrief.ports.threads import ThreadSnapshot
+from mailbrief.services.assent import confirmed_deadlines, verify_reply
 from mailbrief.services.brief import CONSENT_DISCLOSURE_VERSION, compose_brief
 from mailbrief.services.history import BriefHistory, coverage_line
 from mailbrief.services.proposals import ProposalService
@@ -87,7 +88,12 @@ class Mail(FakeEmailProvider):
         self.texts = texts or {}
         self.reads = 0
 
-    async def fetch_thread(self, provider_thread_id: str) -> ThreadSnapshot:
+    async def current_account(self) -> AccountIdentity:
+        return identity(self.key)
+
+    async def fetch_thread(
+        self, provider_thread_id: str, *, review_reply: bool = False
+    ) -> ThreadSnapshot:
         return ThreadSnapshot(
             messages=tuple(
                 sorted(
@@ -107,6 +113,7 @@ class Mail(FakeEmailProvider):
             label_fingerprint="inbox",
             text=self.texts[provider_message_id],
             source=BodySource.PLAIN,
+            single_plain_part=True,
         )
 
     @property
@@ -118,6 +125,7 @@ class Mail(FakeEmailProvider):
 
 
 def message(op: Record) -> NormalizedMessage:
+    sent = op.get("sent", False)
     return make_message(
         provider=ProviderKind.GMAIL,
         provider_account_id=op["account"],
@@ -126,6 +134,12 @@ def message(op: Record) -> NormalizedMessage:
         labels_known=True,
         label_fingerprint="inbox",
         conversation_id=op["thread"],
+        is_sent=sent,
+        is_in_inbox=not sent,
+        internet_message_id=f"<{op['id']}@example.com>",
+        direct_parent_id=f"<{op['in_reply_to']}@example.com>" if "in_reply_to" in op else None,
+        body_preview=op.get("text", ""),
+        to_recipients=(EmailContact(address="lead@example.com" if sent else "owner@example.com"),),
         subject="Re: Project",
         sender=EmailContact(address=op["from"]),
         received_at_utc=datetime.fromisoformat(op["received"]).astimezone(UTC),
@@ -367,9 +381,43 @@ async def replay(
         for r in expected["active_proposals"]
     }
     if expected.get("requires_new_evidence_contract"):
-        # The direct reply requires milestone 13. This release must abstain.
-        targets = set()
-    assert actual == targets and len(pending) == len(targets)
+        # The frozen v1 fixture predates the distinction between proposals and
+        # confirmations. Its final case describes the latter, never an Apply action.
+        expected_confirmations, targets = targets, set()
+        observed_confirmations = set()
+        # Ordinary briefs must abstain. A separately approved local review can use both
+        # direct sources, as read-only context only. No owner question reaches the model.
+        assert not pending
+        assert all(
+            request.body_text != case["stream"][0]["text"]
+            for batch in ai.batches
+            for request in batch
+        )
+        review = Mail(
+            "A",
+            [message(op) for op in case["stream"]],
+            {op["id"]: op["text"] for op in case["stream"]},
+        )
+        for public_id in ids.values():
+            await verify_reply(session, review, task_id=public_id, approved=True)
+            async with AsyncSession(bind=session.bind) as reopened:
+                confirmations = await confirmed_deadlines(
+                    reopened, provider=ProviderKind.GMAIL, account_id="A", task_id=public_id
+                )
+            for item in confirmations:
+                assert [item.question.message_id, item.reply.message_id] == expected[
+                    "requires_sources"
+                ]
+                assert item.reply.excerpts == ("agreed",)
+                observed_confirmations.add(
+                    (public_id, "new_deadline", item.reply.message_id, item.deadline_date)
+                )
+        assert observed_confirmations == expected_confirmations
+        assert review.reads == 2
+        assert not await ProposalService(session).pending()
+    else:
+        assert len(pending) == len(targets)
+    assert actual == targets
     assert all(p.provider_message_id not in expected.get("superseded", []) for p in pending)
     if "cloud_requests" in expected:
         assert attempts == expected["cloud_requests"]

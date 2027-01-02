@@ -65,6 +65,7 @@ from mailbrief.domain.events import (
     EventChange,
     EventEdit,
 )
+from mailbrief.domain.evidence import TaskEvidence
 from mailbrief.domain.google_calendar import CalendarSyncResult
 from mailbrief.domain.messages import AccountIdentity, ProviderKind
 from mailbrief.domain.preferences import AnalysisMode, OwnerPreferences, PreferencesEdit
@@ -127,6 +128,7 @@ from mailbrief.services.drafting import (
 )
 from mailbrief.services.drafts import DraftService
 from mailbrief.services.events import EventService
+from mailbrief.services.evidence import task_evidence
 from mailbrief.services.google_calendar import CalendarSyncService, forget_cache
 from mailbrief.services.history import BriefHistory, check_brief_date
 from mailbrief.services.inbox import InboxService
@@ -852,6 +854,17 @@ class DesktopRuntime:
     async def list_actions(self, view: ActionFilter) -> tuple[Action, ...]:
         async with self._storage().session() as session:
             return await ActionService(session).list_actions(view)
+
+    async def task_evidence(self, public_id: str, account_email: str | None) -> TaskEvidence:
+        identity = self._search_identity
+        scope = identity if identity and identity.email_address == account_email else None
+        review = bool(scope and (await self.get_preferences()).settings().reply_evidence)
+        async with self._storage().session() as session:
+            result = await task_evidence(session, public_id, scope, reply_evidence=review)
+        if identity is not self._search_identity:
+            async with self._storage().session() as session:
+                return await task_evidence(session, public_id, None)
+        return result
 
     async def get_action(self, public_id: str) -> Action:
         """Read one canonical task independently of view filters and list limits."""

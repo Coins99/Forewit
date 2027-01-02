@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import re
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from email.errors import MessageError
@@ -94,7 +95,20 @@ def contacts(value: str) -> tuple[EmailContact, ...]:
     return tuple(result)
 
 
-def map_metadata(data: dict[str, object], account: AccountIdentity) -> NormalizedMessage:
+def _single_id(headers: dict[str, list[str]], key: str) -> str | None:
+    """Accept one literal message identifier. Never join or decode ambiguous headers."""
+    values = headers.get(key, [])
+    if len(values) != 1:
+        return None
+    value = values[0].strip(" \t")
+    if len(value) > 998 or not value.isascii():
+        return None
+    return value if re.fullmatch(r"<[\w.+%=-]+@[\w.-]+>", value) else None
+
+
+def map_metadata(
+    data: dict[str, object], account: AccountIdentity, *, review_reply: bool = False
+) -> NormalizedMessage:
     """Fail safely on broken identity/time data, tolerate malformed optional headers."""
     try:
         identifier = message_id(data.get("id"))
@@ -124,7 +138,6 @@ def map_metadata(data: dict[str, object], account: AccountIdentity) -> Normalize
         snippet = data.get("snippet", "")
         if not isinstance(snippet, str):
             raise ValueError
-        internet_id = clean_text(" ".join(headers.get("message-id", [])), 998) or None
         return NormalizedMessage(
             provider=account.provider,
             provider_account_id=account.provider_account_id,
@@ -133,7 +146,14 @@ def map_metadata(data: dict[str, object], account: AccountIdentity) -> Normalize
             labels_known=fingerprint is not None,
             label_fingerprint=fingerprint,
             conversation_id=thread,
-            internet_message_id=internet_id,
+            # This field is part of the persisted content key. Ordinary sync must
+            # retain the pre-review normalization, even for noncanonical headers.
+            internet_message_id=(
+                _single_id(headers, "message-id")
+                if review_reply
+                else clean_text(" ".join(headers.get("message-id", [])), 998) or None
+            ),
+            direct_parent_id=_single_id(headers, "in-reply-to") if review_reply else None,
             subject=subject,
             sender=sender[0] if sender else EmailContact(address="unknown@invalid"),
             to_recipients=contacts(", ".join(headers.get("to", []))),

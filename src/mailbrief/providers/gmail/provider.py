@@ -114,7 +114,9 @@ class GmailProvider:
                 }
             )
 
-    async def fetch_thread(self, provider_thread_id: str) -> ThreadSnapshot:
+    async def fetch_thread(
+        self, provider_thread_id: str, *, review_reply: bool = False
+    ) -> ThreadSnapshot:
         """A thread's message metadata, oldest first; never bodies or attachments.
 
         Drafts, trash and spam are skipped, as are items from another thread and items that
@@ -127,7 +129,11 @@ class GmailProvider:
         identifier = message_id(provider_thread_id)
         account = self._account
         async with self._slots:
-            raw = await self._client.thread(identifier)
+            raw = (
+                await self._client.thread(identifier, review_reply=True)
+                if review_reply
+                else await self._client.thread(identifier)
+            )
         if account is not self._account:
             raise AuthenticationRequiredError("The connected Gmail account changed.")
         if raw is None:
@@ -159,7 +165,7 @@ class GmailProvider:
             if _IGNORED_LABELS & labels:
                 continue
             try:
-                messages.append(map_metadata(item, account))
+                messages.append(map_metadata(item, account, review_reply=review_reply))
             except ProviderResponseError:
                 complete = False
                 continue

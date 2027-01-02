@@ -86,6 +86,7 @@ __all__ = [
     "COMPLETE",
     "DELETE",
     "EDIT",
+    "EVIDENCE",
     "PROPOSALS",
     "REOPEN",
     "SEEN",
@@ -107,6 +108,7 @@ REOPEN = "reopen"
 DELETE = "delete"
 SEEN = "seen"
 PROPOSALS = "proposals"
+EVIDENCE = "evidence"
 SKIP = "skip"
 SCHEDULE = "schedule"  # Set aside time for the task on the calendar (ADR 0028).
 BREAKDOWN = "breakdown"  # Ask the AI provider to propose steps for the task (ADR 0033).
@@ -499,6 +501,7 @@ class ActionsPanel(QWidget):
         self.source_button = detail.source_button
         self.seen_button = detail.seen_button
         self.proposals_button = detail.proposals_button
+        self.evidence_button = detail.evidence_button
         self.schedule_button = detail.schedule_button
         self.breakdown_button = detail.breakdown_button
         self.draft_button = detail.draft_button
@@ -523,6 +526,7 @@ class ActionsPanel(QWidget):
         self.skip_button.clicked.connect(self._skip)
         self.seen_button.clicked.connect(self._mark_seen)
         self.proposals_button.clicked.connect(self._show_proposals)
+        self.evidence_button.clicked.connect(lambda: self._request(EVIDENCE))
         self.schedule_button.clicked.connect(self._schedule)
         self.breakdown_button.clicked.connect(self._break_down)
         self.source_button.clicked.connect(self._open_source)
@@ -737,6 +741,7 @@ class ActionsPanel(QWidget):
         self.detail.set_can_skip(not completed and action is not None and can_skip(action))
         self.skip_button.setEnabled(enabled)
         self.source_button.setEnabled(action is not None and gmail_source(action) is not None)
+        self.evidence_button.setEnabled(enabled and action is not None and bool(action.sources))
         self.seen_button.setEnabled(enabled and action is not None and has_activity(action))
         self.proposals_button.setEnabled(
             enabled and action is not None and bool(pending_proposals(action))

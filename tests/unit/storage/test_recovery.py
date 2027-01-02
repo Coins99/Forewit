@@ -318,7 +318,7 @@ def rewrite_archive(
 
 def test_inspect_checks_supported_archive(archive: Path) -> None:
     metadata = inspect_backup(archive)
-    assert metadata.schema_revisions == ("20270101_0048",)
+    assert metadata.schema_revisions == ("20270102_0050",)
     assert metadata.credentials_included is False
 
 
@@ -474,7 +474,9 @@ def test_snapshot_directory_sync_failure_prevents_replacement(
     assert len(list(tmp_path.glob("current.sqlite3.pre-restore-*.sqlite3"))) == 1
 
 
-@pytest.mark.parametrize("revision", ["20260928_0007", "20260929_0009"])
+@pytest.mark.parametrize(
+    "revision", ["20260928_0007", "20260929_0009", "20270101_0048", "20270101_0049"]
+)
 def test_older_backup_is_upgraded_in_staging(tmp_path: Path, revision: str) -> None:
     original = tmp_path / "older.sqlite3"
     sample_database(original, revision=revision)
@@ -483,7 +485,7 @@ def test_older_backup_is_upgraded_in_staging(tmp_path: Path, revision: str) -> N
     restored = tmp_path / "restored.sqlite3"
     restore_backup(backup, restored)
     assert query(restored, "SELECT body FROM drafts") == [("owner writing",)]
-    assert query(restored, "SELECT version_num FROM alembic_version") == [("20270101_0048",)]
+    assert query(restored, "SELECT version_num FROM alembic_version") == [("20270102_0050",)]
     assert query(original, "SELECT version_num FROM alembic_version") == [(revision,)]
 
 

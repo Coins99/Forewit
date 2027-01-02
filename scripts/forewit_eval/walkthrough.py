@@ -9,7 +9,7 @@ temporary SQLite database. No account, credentials, model or network required.
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,6 +51,12 @@ from mailbrief.storage.tables import ActionTable, AnalysisTable
 DATA = json.loads(Path(__file__).with_name("Forewit_Task_Scenarios.json").read_bytes())
 CASE = next(case for case in DATA["cases"] if case["id"] == "two_changes")
 (REPLY,) = CASE["stream"]
+# Two distractors from the same thread. These extend the walkthrough only, leaving
+# the original regression fixture and the two-task delivery demo unchanged.
+DISTRACTORS = [
+    {**CASE["initial_tasks"][0], "id": key, "title": f"Prepare Alpha {key}", "due": day}
+    for key, day in (("report", "2027-01-06"), ("invoice", "2027-01-07"))
+]
 ZONE = DATA["conventions"]["time_zone"]
 OWNER = AccountIdentity(
     provider=ProviderKind.GMAIL,
@@ -175,11 +181,13 @@ class FixtureConsent:
         return preview.provider_name == "synthetic" and preview.message_count == 1
 
 
-async def seed(session: AsyncSession) -> dict[str, str]:
+async def seed(
+    session: AsyncSession, *, report: Callable[[str], None] = print, four_tasks: bool = False
+) -> dict[str, str]:
     account = await AccountRepository(session).upsert(OWNER)
     actions = ActionRepository(session)
     ids = {}
-    for task in CASE["initial_tasks"]:
+    for task in [*CASE["initial_tasks"], *(DISTRACTORS if four_tasks else [])]:
         key = task["id"]
         ids[key] = str(uuid5(NAMESPACE_URL, f"forewit.test/{key}"))
         action = await actions.add_action(
@@ -201,12 +209,14 @@ async def seed(session: AsyncSession) -> dict[str, str]:
         original = message(f"source-{key}", task["thread"], SOURCE)
         (stored,) = await MessageRepository(session).upsert_messages(account.id, [original])
         await actions.add_source(action.id, stored, account)
-        print(f'   "{action.title}" is open and due {action.deadline_date}.')
+        report(f'   "{action.title}" is open and due {action.deadline_date}.')
     await session.commit()
     return ids
 
 
-async def generate(session: AsyncSession, *, warm: bool) -> None:
+async def generate(
+    session: AsyncSession, *, warm: bool, report: Callable[[str], None] = print
+) -> None:
     mail, model = Mail(), Inference()
     brief = compose_brief(
         session,
@@ -224,7 +234,7 @@ async def generate(session: AsyncSession, *, warm: bool) -> None:
         (0, 0, 1) if warm else (1, 1, 0)
     )
     assert result.proposals_created == (0 if warm else 2)
-    print(
+    report(
         f"   Body reads {mail.reads} | Scripted model calls {model.requests_sent} | "
         f"Verified hits {result.stats.preflight_hits} | New proposals {result.proposals_created}"
     )
@@ -235,8 +245,8 @@ async def walkthrough(path: Path) -> None:
     try:
         await database.create_schema_for_tests()
         async with database.session() as session:
-            print("1. Start with two synthetic tasks from the same thread.")
-            ids = await seed(session)
+            print("1. Start with four synthetic tasks from the same thread.")
+            ids = await seed(session, four_tasks=True)
             print(f'\n2. Generate a cold brief for {REPLY["id"]}.\n   "{REPLY["text"]}"')
             await generate(session, warm=False)
             row = (await session.scalars(select(AnalysisTable))).one()
@@ -301,10 +311,12 @@ async def walkthrough(path: Path) -> None:
             (remaining,) = await proposals.pending()
             assert remaining.id == budget.id and remaining.deadline_date == changed.deadline_date
             assert (await proposals.get(slides.id)).state is ProposalState.DISMISSED
-            for task in CASE["initial_tasks"]:
+            for task in [*CASE["initial_tasks"], *DISTRACTORS]:
                 action = await ActionService(reopened).get(ids[task["id"]])
                 assert action.status is ActionStatus.OPEN
                 assert action.deadline_date == date.fromisoformat(task["due"])
+                if task in DISTRACTORS:
+                    assert action.revision == task["revision"] and not action.proposals
                 print(f'   "{action.title}" is open and due {action.deadline_date}.')
             print("   The budget proposal is pending. The slides cancellation is still dismissed.")
     finally:

@@ -89,6 +89,32 @@ async def connected(http: httpx.AsyncClient) -> GmailProvider:
     return provider
 
 
+@pytest.mark.parametrize(
+    ("references", "expected"),
+    [
+        (["<parent@synthetic.invalid>"], "<parent@synthetic.invalid>"),
+        (["<parent@example.com> <second@example.com>"], None),
+        (["<parent@example.com>", "<parent@example.com>"], None),
+        (["<parent\n@example.com>"], None),
+        (["parent"], None),
+        (["<" + "a" * 999 + "@example.com>"], None),
+    ],
+)
+async def test_review_requests_only_single_parent_link(
+    respx_mock: respx.MockRouter, references: list[str], expected: str | None
+) -> None:
+    raw = item("reply", "INBOX")
+    raw["payload"] = {"headers": [{"name": "IN-reply-TO", "value": value} for value in references]}
+    route = respx_mock.get(f"{THREADS_URL}/{THREAD}").respond(json={"messages": [raw]})
+    async with httpx.AsyncClient() as http:
+        reader = await connected(http)
+        (message,) = (await reader.fetch_thread(THREAD, review_reply=True)).messages
+    headers = route.calls[0].request.url.params.get_list("metadataHeaders")
+    assert "In-Reply-To" in headers and "References" not in headers
+    assert message.direct_parent_id == expected
+    assert "direct_parent_id" not in message.model_dump()
+
+
 async def test_a_thread_skips_drafts_trash_spam_strays_and_broken_items(
     respx_mock: respx.MockRouter,
 ) -> None:

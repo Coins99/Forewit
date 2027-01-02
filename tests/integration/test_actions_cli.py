@@ -6,13 +6,68 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import time_machine
+from sqlalchemy import text
 
 from mailbrief.diagnostics import gmail
+from mailbrief.services.preferences import PreferencesService
 from mailbrief.storage.database import Database
 from mailbrief.storage.migrate import upgrade_database
 from mailbrief.storage.tables import ActionTable
+from scripts.forewit_eval.walkthrough import ZONE, generate, seed
 
 DONE = datetime(2026, 9, 28, 12, tzinfo=UTC)
+
+
+def test_tomorrow_splits_saved_tasks_and_pending_mail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "tomorrow.sqlite3"
+    upgrade_database(path)
+
+    async def prepare() -> None:
+        database = Database.from_path(path)
+        try:
+            async with database.session() as session:
+                await seed(session, four_tasks=True, report=lambda _: None)
+                await generate(session, warm=False, report=lambda _: None)
+        finally:
+            await database.dispose()
+
+    asyncio.run(prepare())
+    args = ["actions", "tomorrow", "--database", str(path), "--timezone", ZONE]
+    with time_machine.travel(datetime(2027, 1, 5, 1, tzinfo=UTC), tick=False):
+        assert gmail.main(args) == 0
+        shown = capsys.readouterr().out
+        assert "Due 2027-01-05" in shown and "Saved tasks (1)" in shown
+        assert "Prepare Alpha budget" in shown and "Not applied (0)" in shown
+    with time_machine.travel(datetime(2027, 1, 11, 1, tzinfo=UTC), tick=False):
+        assert gmail.main(args) == 0
+        shown = capsys.readouterr().out
+        assert "Saved tasks (0)" in shown and "Not applied (1)" in shown
+        assert "Prepare Alpha budget · Saved 2027-01-05" in shown
+        assert gmail.main([*args, "--account", "other@example.com"]) == 0
+        unavailable = capsys.readouterr().out
+        assert "Proposals unavailable" in unavailable and "budget" not in unavailable
+
+    async def damage_exclusions() -> None:
+        database = Database.from_path(path)
+        try:
+            async with database.session() as session:
+                await PreferencesService(session).reset()
+                await session.execute(
+                    text("UPDATE owner_preferences SET excluded_senders_json='not-json'")
+                )
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(damage_exclusions())
+    with time_machine.travel(datetime(2027, 1, 5, 1, tzinfo=UTC), tick=False):
+        assert gmail.main(args) == 0
+        fallback = capsys.readouterr().out
+        assert "Prepare Alpha budget" in fallback and "Proposals unavailable" in fallback
+        assert "Not applied" not in fallback
 
 
 def seed_completed(path: Path, count: int) -> None:

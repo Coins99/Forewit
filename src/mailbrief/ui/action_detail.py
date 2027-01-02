@@ -274,6 +274,7 @@ class ActionDetailPane(QScrollArea):
         # R: the other letters of "Proposals" are taken by Complete, Delete, Open source and
         # the window's Sync and review.
         self.proposals_button = outline_button("P&roposals…", "proposalsButton", mnemonic=True)
+        self.evidence_button = outline_button("What changed?", "taskEvidenceButton")
         self.proposals_button.setToolTip("Review follow-up replies that propose an update.")
         self.source_button = outline_button(
             "Open s&ource", "sourceButton", mnemonic=True, icon_name="external-link"
@@ -344,7 +345,9 @@ class ActionDetailPane(QScrollArea):
         self._activity_summary = _Section("actionActivitySummary")
         self._seen_row = _button_row("seenRow", self.seen_button)
         self._proposals = _Section("actionProposals")
-        self._proposals_row = _button_row("proposalsRow", self.proposals_button)
+        self._proposals_row = _button_row(
+            "proposalsRow", self.proposals_button, self.evidence_button
+        )
         self._sources = _Section("actionSources")
         self._source_row = _button_row("sourceRow", self.source_button)
         self._later_sources = _Section("actionLaterSources")
@@ -415,6 +418,7 @@ class ActionDetailPane(QScrollArea):
             self.schedule_button,
             self.seen_button,
             self.proposals_button,
+            self.evidence_button,
             self.source_button,
         ]
 
@@ -493,6 +497,7 @@ class ActionDetailPane(QScrollArea):
             self.schedule_button,
             self.seen_button,
             self.proposals_button,
+            self.evidence_button,
             self.source_button,
         ]
 
@@ -682,7 +687,9 @@ class ActionDetailPane(QScrollArea):
         self._proposals.set_widgets(
             [_SECTION_GAP, wrap_label(proposals_text(count), px=TEXT_PX)] if count else ()
         )
-        self._proposals_row.setVisible(bool(count))
+        self.proposals_button.setVisible(bool(count))
+        self.evidence_button.setVisible(bool(action.sources))
+        self._proposals_row.setVisible(bool(count or action.sources))
         self._show_sources(action, today=today, zone=zone)
         self._footer.show()
         if action.public_id != self._shown:

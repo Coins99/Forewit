@@ -673,6 +673,7 @@ def test_the_detail_shows_every_section_with_its_buttons(panel: ActionsPanel) ->
         "scheduleTimeButton",
         "seenButton",
         "proposalsButton",
+        "taskEvidenceButton",
         "sourceButton",
     ]
     # Open source follows the first Gmail source, the second here.

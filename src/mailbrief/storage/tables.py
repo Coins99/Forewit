@@ -178,6 +178,8 @@ class ThreadCoverageTable(Base):
     thread_id: Mapped[str] = mapped_column(String(512), primary_key=True)
     generation: Mapped[int] = mapped_column(Integer, default=1)
     complete: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A generation created by an ordinary message upsert is not a thread read.
+    checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     retracted_at_utc: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
@@ -258,6 +260,23 @@ class MessageTable(Base):
     proposal_generation: Mapped[str | None] = mapped_column(String(36))
     latest_analysis_id: Mapped[int | None] = mapped_column(Integer)
     selection_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+class ReplyEvidenceTable(Base):
+    """Local references only. Cleanup of either cached message forgets the review."""
+
+    __tablename__ = "reply_evidence"
+
+    action_id: Mapped[int] = mapped_column(
+        ForeignKey("actions.id", ondelete="CASCADE"), primary_key=True
+    )
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    reply_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), index=True)
+    question_version: Mapped[str] = mapped_column(String(64))
+    reply_version: Mapped[str] = mapped_column(String(64))
+    basis: Mapped[str] = mapped_column(String(64))
 
 
 class AnalysisTable(DeadlineColumns, Base):

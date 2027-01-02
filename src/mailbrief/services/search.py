@@ -156,6 +156,7 @@ class SearchService:
         related: bool = False,
         related_row_limit: int | None = None,
         limit: int = HITS_PER_KIND,
+        mail_only: bool = False,
     ) -> SearchResults:
         """What matches ``text`` (see query_terms): at most ``limit`` hits of each kind, in
         SearchKind's order. Mail is searched only for ``account_email``'s cached Gmail
@@ -185,6 +186,13 @@ class SearchService:
                 is None
             )
         related = related and available
+        mail = await self._mail(terms, account, limit + 1, related=related) if account else []
+        if mail_only:
+            return SearchResults(
+                hits=tuple(mail[:limit]),
+                more=frozenset({SearchKind.MAIL}) if len(mail) > limit else frozenset(),
+                related_available=available,
+            )
         hits: list[SearchHit] = []
         more: set[SearchKind] = set()
         found = {
@@ -192,9 +200,7 @@ class SearchService:
             SearchKind.WRITING: await self._writing(terms, limit + 1),
             SearchKind.EVENT: await self._events(terms, limit + 1),
             SearchKind.GOOGLE_EVENT: await self._google(terms, limit + 1),
-            SearchKind.MAIL: (
-                await self._mail(terms, account, limit + 1, related=related) if account else []
-            ),
+            SearchKind.MAIL: mail,
             SearchKind.PROJECT: await self._projects(terms, limit + 1),
             SearchKind.BRIEF: await self._briefs(terms, account, limit + 1) if account else [],
         }

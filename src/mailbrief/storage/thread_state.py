@@ -1,13 +1,14 @@
 """Transactional proposal invalidation on scoped, committed provider observations."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mailbrief.domain.messages import own_addresses
+from mailbrief.domain.messages import NormalizedMessage, own_addresses
 from mailbrief.storage.database import sorted_batches
 from mailbrief.storage.proposals import ProposalRepository
 from mailbrief.storage.tables import (
@@ -15,8 +16,38 @@ from mailbrief.storage.tables import (
     ActionProposalTable,
     ActionSourceTable,
     MessageTable,
+    ReplyEvidenceTable,
     ThreadCoverageTable,
 )
+
+
+def reply_version(message: NormalizedMessage) -> str:
+    """A missing or changed provider revision invalidates a previous verification."""
+    if not message.provider_revision or not message.labels_known or not message.label_fingerprint:
+        return ""
+    return sha256(message.provider_revision.encode()).hexdigest()
+
+
+async def invalidate_reviews(
+    session: AsyncSession, saved: Sequence[MessageTable], fresh: Mapping[str, NormalizedMessage]
+) -> None:
+    """A body can change outside its preview. Never reuse a superseded verification."""
+    model = ReplyEvidenceTable
+    observed = {row.id: fresh[row.provider_message_id] for row in saved}
+    for chunk in sorted_batches(observed):
+        rows = await session.scalars(
+            select(model)
+            .where(or_(model.question_id.in_(chunk), model.reply_id.in_(chunk)))
+            .execution_options(populate_existing=True)
+        )
+        for row in rows:
+            for key, expected in (
+                (row.question_id, row.question_version),
+                (row.reply_id, row.reply_version),
+            ):
+                if key in observed and reply_version(observed[key]) != expected:
+                    await session.delete(row)
+                    break
 
 
 def content_key(message: MessageTable) -> tuple[object, ...]:
@@ -45,6 +76,7 @@ async def set_coverage(
                     "thread_id": key,
                     "generation": 1,
                     "complete": complete is not False,
+                    "checked": complete is True,
                 }
                 for key in chunk
             ]
@@ -52,11 +84,14 @@ async def set_coverage(
         values = {"generation": table.generation + 1}
         if complete is not None:
             values["complete"] = statement.excluded.complete
+            values["checked"] = statement.excluded.checked
         await session.execute(
             statement.on_conflict_do_update(
                 index_elements=["account_id", "thread_id"],
                 set_=values,
-                where=None if complete is None else table.complete != complete,
+                where=None
+                if complete is None
+                else or_(table.complete != complete, table.checked != complete),
             )
         )
 
@@ -128,6 +163,22 @@ async def reconcile_support(
     discarded: frozenset[str],
 ) -> None:
     """Hold missing support until seen again. Only explicit removals release other blockers."""
+    # A complete read that omits either side of an agreement retires the receipt.
+    # The cache can keep both messages for offline browsing.
+    missing = select(MessageTable.id).where(
+        MessageTable.account_id == account.id,
+        MessageTable.conversation_id == thread_id,
+        MessageTable.received_at_utc > since_utc,
+        MessageTable.provider_message_id.not_in(observed),
+    )
+    await session.execute(
+        delete(ReplyEvidenceTable).where(
+            or_(
+                ReplyEvidenceTable.question_id.in_(missing),
+                ReplyEvidenceTable.reply_id.in_(missing),
+            )
+        )
+    )
     history = await ProposalRepository(session).history(account, {thread_id})
     changed = False
     for row in history:
