@@ -1,0 +1,32 @@
+{
+  "mail": {
+    "a01": ["Oak Street", "Internet invoice", "March service charge for the studio is $45."],
+    "a02": ["Botany Club", "Parcel delivery", "Seed packets will arrive at the greenhouse on Thursday."],
+    "a03": ["Jordan", "Code review", "Please inspect the PDF parser update today."],
+    "a04": ["Yasmin", "Meeting moved", "Library volunteers will meet an hour later."],
+    "a05": ["Linden", "Lease renewal", "The new rent for unit 4 starts in September."],
+    "a06": ["Payroll", "Salary adjustment", "The compensation review results take effect next month."],
+    "a07": ["Willow", "Hotel receipt", "Accommodation in Kingston, March 12 to 14."],
+    "a08": ["Rugby Club", "Practice cancelled", "The pitch is flooded for tonight's session."],
+    "a09": ["Lake Road", "Gas invoice", "New furnace meter readings for March."],
+    "a10": ["Willow", "Hotel receipt", "Accommodation in London, May 1."],
+    "a11": ["Oak Street", "Internet outage", "During the switchover, the March 6 connection will be down."],
+    "a12": ["Botany Club", "Garden map", "Pick a vegetable patch for the new season."]
+  },
+  "questions": {
+    "q01": "broadband bill",
+    "q02": "apartment contract renewal",
+    "q03": "pay raise",
+    "q04": "scrapped practice",
+    "q05": "Kingston lodging",
+    "q06": "seed shipment",
+    "q07": "parser patch",
+    "q08": "rescheduled volunteers",
+    "q09": "vegetable patch",
+    "q10": "electricity bill",
+    "q11": "Montreal lodging",
+    "q12": "rent pay receipt",
+    "q13": "school shipment",
+    "q14": "broadband speed test"
+  }
+}
