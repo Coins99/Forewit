@@ -1,0 +1,36 @@
+[project]
+name = "forewit-synthetic-demo"
+version = "1.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "aiosqlite>=0.22.1,<1",
+    "fastapi>=0.120,<1",
+    "httpx>=0.28.1,<0.29",
+    "mcp>=1.24,<2",
+    "opentelemetry-api>=1.38,<2",
+    "opentelemetry-sdk>=1.38,<2",
+    "pydantic>=2.13.5,<3",
+    "pydantic-settings>=2.15,<3",
+    "sqlalchemy[asyncio]>=2.0.52,<2.1",
+    "tzdata>=2026.6",
+    "tzlocal>=5.2",
+    "uvicorn>=0.36,<1",
+]
+
+[dependency-groups]
+dev = ["pytest>=9.1.1", "pytest-asyncio>=1.4", "mypy>=2.3", "ruff>=0.16.5"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["../src", ".."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "../src, .."
+follow_imports = "silent"

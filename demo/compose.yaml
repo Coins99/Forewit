@@ -1,0 +1,101 @@
+name: forewit-synthetic
+
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME}-demo:verification
+  pull_policy: never
+  init: true
+  networks: [isolated]
+
+services:
+  seed:
+    <<: *runtime
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    command: [seed]
+    volumes: [profile:/state, authority:/authority]
+  api:
+    <<: *runtime
+    command: [api]
+    networks: [isolated, review]
+    depends_on:
+      seed: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8817:8000"]
+    volumes: [profile:/state, authority:/authority]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  tracker:
+    <<: *runtime
+    command: [tracker]
+    volumes: [tracker:/receiver]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/count', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  n8n:
+    image: n8nio/n8n@sha256:99c1425f3661ec39acabcb81d0155957a928e4b56a484c29cf15272bb1153bdc
+    networks: [isolated]
+    depends_on:
+      tracker: {condition: service_healthy}
+    environment:
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_LOG_LEVEL: "warn"
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none"
+      EXECUTIONS_DATA_SAVE_ON_ERROR: "none"
+    volumes:
+      - ./n8n.json:/demo/n8n.json:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /home/node/.n8n/.forewit ]; then
+          n8n import:workflow --input=/demo/n8n.json
+          n8n publish:workflow --id=ForewitTracker01
+          touch /home/node/.n8n/.forewit
+        fi
+        exec n8n start
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+  worker:
+    <<: *runtime
+    command: [worker]
+    volumes: [profile:/state, authority:/authority]
+    stop_grace_period: 20s
+    depends_on:
+      api: {condition: service_healthy}
+      n8n: {condition: service_healthy}
+  smoke:
+    <<: *runtime
+    profiles: ["check"]
+    command: [smoke]
+    depends_on: [worker]
+  tools:
+    <<: *runtime
+    profiles: ["mcp"]
+    network_mode: none
+    networks: !reset []
+    entrypoint: ["/opt/forewit/demo/.venv/bin/python", "-m", "forewit_demo.tools"]
+    stdin_open: true
+    tmpfs: ["/tmp"]
+
+networks:
+  isolated:
+    internal: true
+  # Docker skips published ports on internal-only bridges. The review API
+  # alone joins this loopback-published bridge, without outbound masquerading.
+  review:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+volumes:
+  profile:
+  tracker:
+  authority:

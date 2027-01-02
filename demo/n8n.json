@@ -1,0 +1,48 @@
+{
+  "id": "ForewitTracker01",
+  "name": "Forewit synthetic tracker",
+  "active": false,
+  "nodes": [
+    {
+      "id": "4a1518b1-952d-48c4-b6e4-3506b0995ade",
+      "webhookId": "95849b88-70ac-4533-b355-6198ceb1a83e",
+      "name": "Approved patch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "forewit-approved",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "0da3fa9b-e831-4751-ab52-498818a0ebd2",
+      "name": "Submit to synthetic tracker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "http://tracker:8001/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": { "timeout": 3000 }
+      }
+    }
+  ],
+  "connections": {
+    "Approved patch": {
+      "main": [[{"node": "Submit to synthetic tracker", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  }
+}

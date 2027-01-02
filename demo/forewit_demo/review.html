@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forewit · Review changes</title>
+<style>
+:root { color-scheme: light; font: 16px/1.5 system-ui,sans-serif; color: #182e32; background: #f5f7f6 }
+body { max-width: 840px; margin: 0 auto; padding: 0 5% 8% }
+header, .row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; align-items:center }
+header { padding:24px 0; border-bottom:1px solid #d8e0df }
+header b { font-size:22px; letter-spacing:-1px }
+small, #error, p { color:#4b6467 }
+header small { color:#175e58; background:#ddefe8; padding:5px 10px; border-radius:6px; font-weight:600 }
+h1 { font-size:clamp(30px,5vw,40px); letter-spacing:-1.3px; line-height:1.2; margin:42px 0 10px }
+h2 { margin-top:32px; font-size:19px }
+h3 { margin:0; font-size:17px }
+p { margin:8px 0 16px; max-width:66ch }
+article { border:1px solid #d8e0df; background:#fff; border-radius:14px; padding:22px; margin:14px 0 }
+strong { color:#12665d }
+button { background:#fff; color:#144b49; padding:10px 16px; border:1px solid #b8cfca; font:600 14px system-ui; border-radius:8px; cursor:pointer; margin:6px 10px 0 0 }
+button:hover { background:#ecf7f3 }
+button.primary { background:#116257; color:white; border-color:#116257 }
+button.primary:hover { background:#123e3d }
+button:disabled { opacity:0.6 }
+code { overflow-wrap:anywhere }
+#error { color:#952c22 }
+blockquote { margin:20px 0; padding:4px 16px; border-left:3px solid #3d887b; color:#285450 }
+</style>
+<header><b>Forewit</b><small>Synthetic demo</small></header>
+<main>
+<h1>Review changes</h1>
+<p id="intro">Check the message, then decide what to apply. Sharing sends the approved task field and its revision to the synthetic tracker through n8n. Target dates stay local.</p>
+<aside id="restored" hidden>
+<strong>Restored snapshot · Read only</strong>
+<p>These decisions describe the saved copy. The tracker may have changed since then.
+Quarantined events will never be sent. Check the stored tracker receipts before resetting.</p>
+<p>To start again, keep any records you need, then run <code>docker compose down --volumes</code>
+in this demo project to discard the synthetic profile and tracker together.
+Run <code>docker compose up -d --wait</code> to create a fresh pair.</p>
+</aside>
+<blockquote>Cancel the slides only. The budget is now due January 11, 2027.</blockquote>
+<div id="error" role="alert"></div>
+<section aria-label="Pending changes" id="pending"></section>
+<div class="row"><h2>Decisions and delivery</h2><button id="refresh">Refresh</button></div>
+<section aria-label="Decisions" id="history" aria-live="polite"></section>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const describe = p => (p.field === "deadline" ? "Due date" : "Status") + "  ·  " +
+  p.before + "  →  " + p.after + "  ·  Revision " + p.revision;
+let busy = false, previous = "", timer;
+const command = new Map();
+function add(el, name, content, cls) {
+  const child = document.createElement(name);
+  if (content) child.textContent = content;
+  if (cls) child.className = cls;
+  el.appendChild(child);
+  return child;
+}
+function showTargets(card, targets, reversed = false) {
+  if (!targets) return;
+  const show = (label, from, to) => {
+    if (from === to) return;
+    if (reversed) [from, to] = [to, from];
+    add(card, "p", "Local " + label + "  ·  " + (from || "Unset") + " → " + (to || "Unset"));
+  };
+  show("target", targets.before, targets.after);
+  show("suggested target", targets.suggested_before, targets.suggested_after);
+}
+async function send(route, payload) {
+  if (busy) return;
+  clearTimeout(timer);
+  busy = true;
+  get("error").textContent = "";
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  try {
+    const response = await fetch(route, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
+    if (!response.ok) get("error").textContent = (await response.json()).detail;
+  } catch { get("error").textContent = "Outcome unknown. Refresh before retrying the same decision."; }
+  finally { busy = false; document.querySelectorAll("button").forEach(b => b.disabled = false); await refresh(); }
+}
+function render({offers, history, read_only}) {
+  const pending = get("pending"), log = get("history");
+  get("intro").hidden = read_only;
+  get("restored").hidden = !read_only;
+  pending.replaceChildren(); log.replaceChildren();
+  if (!offers.length && !read_only) add(pending, "p", "No changes left to review.");
+  if (!history.length) add(log, "p", "No decisions yet.");
+  for (const preview of offers) {
+    const card = add(pending, "article");
+    add(card, "h3", preview.title);
+    add(card, "p", describe(preview.patch));
+    showTargets(card, preview.local_targets);
+    for (const share of [false,true]) {
+      const key = JSON.stringify([preview, share]);
+      if (!command.has(key)) command.set(key, crypto.randomUUID());
+      const button = add(card,"button",share ? "Apply and share" : "Apply locally", share ? "" : "primary");
+      button.onclick = () => send("/apply", {command_id:command.get(key), preview, share});
+    }
+  }
+  for (const d of history) {
+    const card = add(log,"article"), heading = add(card,"div", "", "row");
+    add(heading,"h3",d.preview.title + (d.undone ? " · Undone locally" : ""));
+    add(heading,"strong",d.state === "local" ? "Local only" : "Tracker · " + d.state);
+    const generation = d.preview.generation;
+    const p = d.preview.patch;
+    const reversed = d.undone && d.event_id && d.state !== "canceled";
+    const shown = reversed ? {...p, before:p.after, after:p.before, revision:d.revision} : p;
+    add(card,"p",(reversed ? "Tracker reversal · " : "") + describe(shown) + (d.event_id ? "  ·  Delivery attempts " + d.attempts : ""));
+    showTargets(card, d.preview.local_targets, d.undone);
+    if (d.event_id && (read_only || d.state === "review")) add(card, "code", "Event " + d.event_id);
+    if (read_only) continue;
+    if (d.can_undo) {
+      if (d.compensation) add(card,"p","Undo requires a separate change on the tracker. " + describe(d.compensation));
+      add(card,"button",d.compensation ? "Undo and approve tracker reversal" : "Undo").onclick =
+        () => send("/undo", {generation,command_id:d.command_id,compensation:d.compensation});
+    }
+    if (d.state === "review" && !d.can_replay) add(card,"p","Conflicting change. Inspect the tracker receipt before continuing.");
+    if (d.can_replay) add(card,"button","Replay same event · up to five more attempts").onclick =
+      () => send("/replay",{generation,event_id:d.event_id,attempts:d.attempts});
+  }
+}
+async function refresh() {
+  if (busy) return;
+  clearTimeout(timer);
+  busy = true;
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  try {
+    const response = await fetch("/snapshot", {cache:"no-store"});
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    const key = JSON.stringify(data);
+    if (previous !== key) { render(data); previous = key; }
+    if (!data.read_only && data.history.some(d => ["queued","leased","unknown","retry"].includes(d.state)))
+      timer = setTimeout(refresh, 2000);
+  } catch { get("error").textContent = "Could not load the latest state. Refresh to try again."; }
+  finally { busy = false; document.querySelectorAll("button").forEach(b => b.disabled = false); }
+}
+get("refresh").onclick = () => { get("error").textContent = ""; refresh(); };
+refresh();
+</script>
+</html>

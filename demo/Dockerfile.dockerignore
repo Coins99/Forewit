@@ -1,0 +1,8 @@
+**
+!demo/pyproject.toml
+!demo/uv.lock
+!demo/forewit_demo/*.py
+!demo/forewit_demo/review.html
+!src/mailbrief/**/*.py
+!scripts/forewit_eval/walkthrough.py
+!scripts/forewit_eval/Forewit_Task_Scenarios.json

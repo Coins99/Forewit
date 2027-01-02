@@ -1,0 +1,113 @@
+{
+  "fixture": "forewit-synthetic-2",
+  "selectors": {
+    "rules": {
+      "questions": 12,
+      "raw_correct": 12,
+      "raw_correct_refusals": 4,
+      "policy_overrides": 0,
+      "guarded_correct": 12,
+      "guarded_verified_citations": 7,
+      "guarded_correct_refusals": 4,
+      "p95_ms": 38.4
+    },
+    "intent_model": {
+      "questions": 12,
+      "raw_correct": 8,
+      "raw_correct_refusals": 0,
+      "policy_overrides": 4,
+      "guarded_correct": 12,
+      "guarded_verified_citations": 7,
+      "guarded_correct_refusals": 4,
+      "p95_ms": 70.6
+    }
+  },
+  "delivery": [
+    {
+      "step": "approved",
+      "state": "queued",
+      "attempts": 0,
+      "tracker_effects": 0,
+      "tracker_value": "2027-01-05"
+    },
+    {
+      "step": "stale approval refused",
+      "state": "queued",
+      "attempts": 0,
+      "tracker_effects": 0,
+      "tracker_value": "2027-01-05"
+    },
+    {
+      "step": "lost acknowledgement",
+      "state": "unknown",
+      "attempts": 1,
+      "tracker_effects": 1,
+      "tracker_value": "2027-01-11"
+    },
+    {
+      "step": "retry",
+      "state": "delivered",
+      "attempts": 2,
+      "tracker_effects": 1,
+      "tracker_value": "2027-01-11"
+    }
+  ],
+  "operations": {
+    "approval.ok": {
+      "count": 1,
+      "mean_ms": 161.87
+    },
+    "approval.rejected": {
+      "count": 1,
+      "mean_ms": 42.61
+    },
+    "delivery.duplicate": {
+      "count": 1,
+      "mean_ms": 51.13
+    },
+    "delivery.timeout": {
+      "count": 1,
+      "mean_ms": 70.28
+    },
+    "extraction.ok": {
+      "count": 1,
+      "mean_ms": 294.0
+    },
+    "outbox.ok": {
+      "count": 1,
+      "mean_ms": 161.68
+    },
+    "outbox.rejected": {
+      "count": 1,
+      "mean_ms": 42.42
+    },
+    "receipt.duplicate": {
+      "count": 1,
+      "mean_ms": 3.26
+    },
+    "receipt.ok": {
+      "count": 1,
+      "mean_ms": 20.41
+    },
+    "retrieval.ok": {
+      "count": 20,
+      "mean_ms": 22.25
+    },
+    "selection.ok": {
+      "count": 16,
+      "mean_ms": 29.93
+    },
+    "selection.rejected": {
+      "count": 8,
+      "mean_ms": 0.03
+    },
+    "validation.ok": {
+      "count": 1,
+      "mean_ms": 12.49
+    },
+    "validation.rejected": {
+      "count": 1,
+      "mean_ms": 13.78
+    }
+  }
+}
